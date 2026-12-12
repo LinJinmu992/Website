@@ -3,6 +3,7 @@ import { readMediaItemsSync } from '../../server/media-store.mjs';
 
 export interface PhotoItem {
 	id: string;
+	photo?: { pending?: boolean; removed?: boolean; title?: string; description?: string; takenOn?: string };
 	pipelineVersion?: number;
 	filename: string;
 	url: string;
@@ -28,4 +29,5 @@ export const photos = (readMediaItemsSync({
 	legacyJsonPath: mediaLibraryPath,
 	collection: 'photos',
 }) as PhotoItem[])
+	.filter((item) => !item.photo?.pending && !item.photo?.removed)
 	.sort((a, b) => String(b.createdAt ?? '').localeCompare(String(a.createdAt ?? '')));

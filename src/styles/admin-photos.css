@@ -69,3 +69,10 @@
 	.manager-head { flex-direction: column; }
 	.photo-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
+
+.photo-item details, .photo-item form { min-width: 0; font-size: 13px; }
+.photo-item form { display: grid; gap: 10px; padding-top: 10px; }
+.photo-item summary { cursor: pointer; color: var(--accent); }
+.photo-item input { min-width: 0; }
+.photo-item a { overflow-wrap: anywhere; }
+@media (max-width: 480px) { .photo-grid { grid-template-columns: 1fr; } }

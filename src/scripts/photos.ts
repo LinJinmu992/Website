@@ -1,3 +1,4 @@
+export {};
 const lightbox = document.querySelector<HTMLDialogElement>('[data-photo-lightbox]');
 const lightboxImage = document.querySelector<HTMLImageElement>('[data-lightbox-image]');
 const lightboxCaption = document.querySelector<HTMLElement>('[data-lightbox-caption]');

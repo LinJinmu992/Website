@@ -1,3 +1,4 @@
+export {};
 const recent = document.querySelector<HTMLElement>('.recent');
 const page = document.querySelector<HTMLElement>('.page');
 const preview = document.querySelector<HTMLElement>('.article-preview');
@@ -102,7 +103,7 @@ function closePreview() {
 	stopHandoff();
 	recent?.classList.remove('is-reading');
 	page?.classList.remove('reading-mode');
-	document.querySelectorAll('[data-post]').forEach((item) => item.removeAttribute('data-active'));
+	document.querySelectorAll('[data-post]').forEach((item) => { item.removeAttribute('data-active'); });
 	document.querySelectorAll<HTMLElement>('[data-preview-active]').forEach((item) => {
 		item.removeAttribute('data-preview-active');
 	});

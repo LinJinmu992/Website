@@ -94,3 +94,9 @@ npm run build
 3. 将 `/admin-api/` 反向代理到 Admin API。
 
 修改文章或摄影图库后，重新构建即可让静态页面读取最新内容。
+
+## 本地验收
+
+使用 Node 22.16 以上版本，运行 `npm ci` 和 `npx playwright install chromium`，再执行 `npm run verify`。已有 Edge 的 Windows 环境也可设置 `$env:PLAYWRIGHT_CHANNEL='msedge'`。验收包含 Astro 与 TypeScript 检查、Biome、服务端与 Worker 测试、浏览器交互、静态构建和构建后移动端冒烟测试。使用 `npm run format` 可统一脚本格式。
+
+默认站点为 https://blog.linjinmu.com/ ，可用构建环境变量 `BLOG_SITE_URL` 覆盖。RSS、站点地图和 robots.txt 在构建时生成。历史文章地址由 Markdown 中的 `previousSlugs` 生成静态跳转页，现有文章优先。

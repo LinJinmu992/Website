@@ -195,3 +195,13 @@ textarea {
 	.post-admin-item { flex-direction: column; }
 	.field-grid { grid-template-columns: 1fr; }
 }
+
+.manager-actions [data-search-post] { flex: 1 1 180px; min-width: 0; }
+.editor > *, .manager-actions, .post-admin-item > * { min-width: 0; }
+.admin-shell summary { cursor: pointer; color: var(--accent); font-size: 14px; }
+.markdown-preview { margin-top: 16px; border-top: 1px solid var(--line); line-height: 1.9; font-family: var(--font-serif); }
+.markdown-preview img { max-width: 100%; }
+.markdown-preview, [data-history] { overflow-wrap: anywhere; overflow: auto; }
+.markdown-preview pre, [data-history] pre { white-space: pre-wrap; font-size: 14px; }
+[data-history] details { padding: 12px 0; border-bottom: 1px solid var(--line); }
+.admin-shell button:disabled { opacity: .55; cursor: wait; }

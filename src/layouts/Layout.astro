@@ -1,5 +1,4 @@
 ---
-import '@fontsource-variable/noto-sans-sc/wght.css';
 import '@fontsource-variable/noto-serif-sc/wght.css';
 
 interface Props {
@@ -13,6 +12,8 @@ const {
 } = Astro.props;
 
 const pathname = Astro.url.pathname;
+const privatePage = pathname.startsWith('/admin') || pathname.startsWith('/404');
+const canonical = Astro.site && !privatePage ? new URL(pathname.replace(/\/?$/, '/'), Astro.site) : null;
 const normalizedPathname = pathname === '/' ? '/' : pathname.replace(/\/+$/, '');
 const nav = [
 	{ href: '/', label: '首页' },
@@ -33,10 +34,50 @@ const nav = [
 		<link rel="icon" href="/favicon.svg" />
 		<meta name="generator" content={Astro.generator} />
 		<title>{title}</title>
+		{privatePage && <meta name="robots" content="noindex,nofollow" />}
+		{canonical && <>
+			<link rel="canonical" href={canonical} />
+			<link rel="alternate" type="application/rss+xml" title="林衿慕" href="/rss.xml" />
+			<meta property="og:url" content={canonical.href} />
+			<meta property="og:type" content={pathname.startsWith('/posts/') ? 'article' : 'website'} />
+			<meta property="og:title" content={title} />
+			<meta property="og:description" content={description} />
+			<meta property="og:locale" content="zh_CN" />
+		</>}
 		<script is:inline>
-			const saved = localStorage.getItem('theme');
-			const dark = saved === 'dark' || (!saved && matchMedia('(prefers-color-scheme: dark)').matches);
-			document.documentElement.dataset.theme = dark ? 'dark' : 'light';
+			(() => {
+				const key = 'linjinmu:theme-override';
+				let override = '';
+				let timer;
+				const update = (toggle = false) => {
+					const now = new Date();
+					const hour = now.getHours();
+					const daytime = hour >= 7 && hour < 19;
+					const next = new Date(now);
+					next.setHours(hour < 7 ? 7 : daytime ? 19 : 31, 0, 0, 0);
+					const boundary = String(next.getTime());
+					if (toggle) {
+						override = override === boundary ? '' : boundary;
+						try { localStorage.setItem(key, override); } catch {}
+					} else {
+						try { override = localStorage.getItem(key) || ''; } catch {}
+					}
+					const dark = override === boundary ? daytime : !daytime;
+					const theme = dark ? 'dark' : 'light';
+					if (document.documentElement.dataset.theme !== theme) {
+						document.documentElement.dataset.theme = theme;
+						document.querySelector('meta[name="theme-color"]').content = dark ? '#1c1c1a' : '#f7f6f2';
+						window.dispatchEvent(new Event('themechange'));
+					}
+					clearTimeout(timer);
+					timer = setTimeout(update, next.getTime() - now.getTime());
+				};
+				update();
+				window.addEventListener('pageshow', () => update());
+				document.addEventListener('visibilitychange', () => { if (!document.hidden) update(); });
+				window.addEventListener('storage', (event) => { if (event.key === key) update(); });
+				window.addEventListener('toggletheme', () => update(true));
+			})();
 		</script>
 	</head>
 	<body>
@@ -85,7 +126,7 @@ const nav = [
 							</a>
 						))}
 					</nav>
-					<button class="theme-toggle" type="button" aria-label="切换明暗主题">
+					<button class="theme-toggle" type="button" aria-label="切换明暗主题" title="按当地时间 7:00 和 19:00 自动切换，点击可临时切换">
 						<svg class="sun" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3.5"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41"/></svg>
 						<svg class="moon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 15.2A8.5 8.5 0 0 1 8.8 4 8.5 8.5 0 1 0 20 15.2Z"/></svg>
 					</button>
@@ -96,10 +137,33 @@ const nav = [
 
 			<footer>
 				<p>© {new Date().getFullYear()} 林衿慕</p>
+				{Astro.site && <a href={new URL('/rss.xml', Astro.site)} data-copy-rss title="复制 RSS 订阅地址" aria-label="复制 RSS 订阅地址" aria-live="polite">RSS</a>}
 				<p class="footer-note">慢一点，也没关系。</p>
 			</footer>
 		</div>
 		<script>
+			const rss = document.querySelector<HTMLAnchorElement>('[data-copy-rss]');
+			let resetRss: number;
+			rss?.addEventListener('click', async (event) => {
+				if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+				event.preventDefault();
+				window.clearTimeout(resetRss);
+				try {
+					await navigator.clipboard.writeText(rss.href);
+					rss.textContent = '已复制';
+					rss.setAttribute('aria-label', 'RSS 订阅地址已复制');
+				} catch {
+					rss.textContent = 'RSS';
+					rss.setAttribute('aria-label', '复制 RSS 订阅地址');
+					window.prompt('无法自动复制，请手动复制 RSS 订阅地址', rss.href);
+					return;
+				}
+				resetRss = window.setTimeout(() => {
+					rss.textContent = 'RSS';
+					rss.setAttribute('aria-label', '复制 RSS 订阅地址');
+				}, 2000);
+			});
+
 			const button = document.querySelector<HTMLButtonElement>('.theme-toggle');
 			const meteorSky = document.querySelector<HTMLElement>('.meteor-sky');
 			let meteorWakeTimer = 0;
@@ -115,11 +179,9 @@ const nav = [
 				}, 1300);
 			};
 
-			button?.addEventListener('click', () => {
-				const next = document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark';
-				document.documentElement.dataset.theme = next;
-				localStorage.setItem('theme', next);
-				if (next === 'dark') wakeMeteors();
+			button?.addEventListener('click', () => window.dispatchEvent(new Event('toggletheme')));
+			window.addEventListener('themechange', () => {
+				if (document.documentElement.dataset.theme === 'dark') wakeMeteors();
 				else meteorSky?.classList.remove('is-starting');
 			});
 
@@ -138,7 +200,7 @@ const nav = [
 		--faint: #aaa79e;
 		--line: #dedcd4;
 		--accent: #b65039;
-		--font-sans: "Noto Sans SC Variable", "Noto Sans SC", sans-serif;
+		--font-sans: system-ui, "PingFang SC", "Microsoft YaHei", sans-serif;
 		--font-serif: "Noto Serif SC Variable", "Noto Serif SC", serif;
 		color-scheme: light;
 	}

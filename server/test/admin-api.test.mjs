@@ -4,23 +4,31 @@ import { once } from 'node:events';
 import * as fs from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve, sep } from 'node:path';
-import { scryptSync } from 'node:crypto';
+import { createHash, scryptSync } from 'node:crypto';
 import { createAdminServer } from '../admin-app.mjs';
 import { createPublisher } from '../publisher.mjs';
 
+import { IMAGE_PIPELINE_VERSION } from '../image-pipeline.mjs';
+import { blogDate } from '../../src/scripts/blog-date.mjs';
+
 const post = { title: 'Test title', slug: 'first', date: '2026-09-09', description: 'Test description', body: '# Test body' };
 
-const fixture = async (t, { authenticated = true } = {}) => {
+const fixture = async (t, { authenticated = true, media = [] } = {}) => {
 	const root = await fs.mkdtemp(join(tmpdir(), 'blog-admin-api-'));
 	const postsDir = join(root, 'src/content/posts');
 	const distDir = join(root, 'dist');
 	await fs.mkdir(postsDir, { recursive: true });
 	await fs.mkdir(distDir);
 	await fs.writeFile(join(distDir, 'index.html'), 'original deployment');
-	const mode = { failBuild: false, failPublish: false, failRecovery: false };
+	if (media.length) {
+		await fs.mkdir(join(root, 'server/data'), { recursive: true });
+		await fs.writeFile(join(root, 'server/data/media-library.json'), JSON.stringify(media));
+	}
+	const mode = { builds: 0, failBuild: false, failPublish: false, failRecovery: false };
 	const publish = createPublisher({
 		root, distDir, platform: 'linux',
 		build: async (outDir) => {
+			mode.builds++;
 			if (mode.failBuild) throw new Error('injected build failure');
 			await fs.mkdir(outDir, { recursive: true });
 			await fs.writeFile(join(outDir, 'index.html'), (await fs.readdir(postsDir)).filter((name) => name.endsWith('.md')).sort().join(','));
@@ -47,7 +55,7 @@ const fixture = async (t, { authenticated = true } = {}) => {
 			server.closeAllConnections();
 		});
 		assert.ok(resolve(root).startsWith(resolve(tmpdir()) + sep));
-		await fs.rm(root, { recursive: true, force: true });
+		await fs.rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 	});
 	const request = async (path, method = 'GET', body, cookie) => {
 		const response = await fetch(`http://127.0.0.1:${server.address().port}/admin-api${path}`, {
@@ -84,7 +92,7 @@ test('admin HTTP API publishes, edits, renames and deletes articles with collisi
 	await assert.rejects(fs.access(join(postsDir, 'first.md')), { code: 'ENOENT' });
 	assert.equal((await request('/posts/renamed', 'DELETE')).status, 200);
 	assert.equal(await fs.readFile(join(distDir, 'index.html'), 'utf8'), 'other.md');
-	assert.equal((await fs.readdir(join(root, 'server/trash/posts'))).length, 2);
+	assert.equal((await fs.readdir(join(root, 'server/trash/posts'))).length, 3);
 });
 
 test('failed builds roll back article creation, edit, rename and deletion through HTTP', async (t) => {
@@ -96,6 +104,12 @@ test('failed builds roll back article creation, edit, rename and deletion throug
 	assert.equal((await request('/posts/first', 'PUT', { ...post, body: 'changed' })).status, 500);
 	assert.equal((await request('/posts/first', 'PUT', { ...post, slug: 'renamed' })).status, 500);
 	assert.equal((await request('/posts/first', 'DELETE')).status, 500);
+	// Windows can keep a delete-pending temporary directory entry for a few milliseconds.
+	if (process.platform === 'win32') {
+		for (let retry = 0; retry < 5 && (await fs.readdir(postsDir)).length !== 1; retry++) {
+			await new Promise((resolve) => setTimeout(resolve, 100));
+		}
+	}
 	assert.deepEqual(await fs.readdir(postsDir), ['first.md']);
 	assert.equal(await fs.readFile(join(postsDir, 'first.md'), 'utf8'), previous);
 	assert.equal(await fs.readFile(join(distDir, 'index.html'), 'utf8'), 'first.md');
@@ -122,4 +136,73 @@ test('concurrent creates for the same slug cannot overwrite each other', async (
 	const { request } = await fixture(t);
 	const results = await Promise.all([request('/posts', 'POST', post), request('/posts', 'POST', { ...post, body: 'second request' })]);
 	assert.deepEqual(results.map((result) => result.status).sort(), [201, 409]);
+});
+
+test('blog calendar changes at midnight in Hong Kong', () => {
+	assert.equal(blogDate(new Date('2026-12-31T15:59:59Z')), '2026-12-31');
+	assert.equal(blogDate(new Date('2026-12-31T16:00:00Z')), '2027-01-01');
+});
+
+test('matching media bypasses decoding only for the same collection and pipeline', async (t) => {
+	// A non-image sentinel makes an accidental call to Sharp observable.
+	const bytes = Buffer.from('decoder sentinel');
+	const item = {
+		id: 'cached', pipelineVersion: IMAGE_PIPELINE_VERSION, collection: 'photos', filename: 'test.jpg',
+		hash: createHash('sha256').update(bytes).digest('hex'), key: 'photos/test.jpg',
+		url: 'https://img.example/photos/test.jpg', createdAt: '2026-01-01T00:00:00Z',
+	};
+	const { request } = await fixture(t, { media: [item] });
+	const body = { filename: item.filename, collection: 'photos', data: bytes.toString('base64') };
+	const hit = await request('/upload', 'POST', body);
+	assert.equal(hit.status, 200);
+	assert.equal(hit.data.item.id, item.id);
+	assert.equal(hit.data.reused, true);
+	assert.equal(hit.data.built, false);
+	assert.equal((await request('/upload', 'POST', { ...body, collection: 'blog' })).status, 400);
+	const stale = await fixture(t, { media: [{ ...item, pipelineVersion: IMAGE_PIPELINE_VERSION - 1 }] });
+	assert.equal((await stale.request('/upload', 'POST', body)).status, 400);
+});
+
+test('versions preserve YAML, reject collisions and roll back failed restores', async (t) => {
+	const { request, mode, postsDir } = await fixture(t);
+	const file = join(postsDir, 'first.md');
+	await fs.writeFile(file, '---\ntitle: First\ndescription: |\n  Line one\n  Line two\ntags: [example]\n---\nOld');
+	assert.match((await request('/posts/first')).data.post.description, /Line two/);
+	assert.equal((await request('/posts/first', 'PUT', post)).status, 200);
+	assert.match(await fs.readFile(file, 'utf8'), /example/);
+	const [{ id }] = (await request('/versions')).data.items;
+	const path = '/versions/' + id;
+	assert.equal((await request(path)).data.post.body, 'Old');
+	assert.equal((await request(path, 'POST', {})).status, 409);
+	mode.failBuild = true;
+	assert.equal((await request(path, 'POST', { replace: true })).status, 500);
+	assert.equal((await request('/posts/first')).data.post.body, post.body);
+	mode.failBuild = false;
+	await request('/posts/first', 'DELETE');
+	assert.equal((await request(path, 'POST', {})).status, 200);
+	assert.equal((await request('/posts/first')).data.post.body, 'Old');
+});
+
+test('photo batches publish once, preserve pending work on failure and allow recovery', async (t) => {
+	const media = ['a', 'b'].map((id) => ({
+		id, collection: 'photos', key: id, filename: id, url: 'https://img.example/' + id, photo: { pending: true },
+	}));
+	const { request, mode } = await fixture(t, { media });
+	const change = (action, ids, fields) => request('/photos', 'POST', { action, ids, ...fields });
+	const get = async () => (await request('/media?collection=photos')).data.items;
+	mode.failBuild = true;
+	assert.equal((await change('publish', ['a', 'b'])).status, 500);
+	assert.ok((await get()).every((item) => item.photo.pending));
+	mode.failBuild = false;
+	assert.equal((await change('publish', ['a', 'b'])).data.changed, 2);
+	assert.equal((await change('publish', ['a'])).data.changed, 0);
+	assert.equal(mode.builds, 2);
+	assert.equal((await change('edit', ['a'], { takenOn: '2026-02-30' })).status, 400);
+	await change('edit', ['a'], { title: 'Example', takenOn: '2025-12-01' });
+	await change('remove', ['a']);
+	assert.equal((await get()).find((item) => item.id === 'a').photo.removed, true);
+	await change('restore', ['a']);
+	const restored = (await get()).find((item) => item.id === 'a');
+	assert.equal(restored.photo.title, 'Example');
+	assert.equal(restored.photo.removed, false);
 });

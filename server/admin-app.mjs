@@ -1,16 +1,17 @@
+import { buildMarkdown, parseMarkdownPost, listVersions, versionPattern } from './post-store.mjs';
 import { createServer } from 'node:http';
-import { createHash, createHmac, randomBytes, scrypt, timingSafeEqual } from 'node:crypto';
+import { randomBytes } from 'node:crypto';
 import { access, copyFile, mkdir, readFile, readdir, rename, rm, utimes, writeFile } from 'node:fs/promises';
 import { dirname, resolve } from 'node:path';
-import { promisify } from 'node:util';
+import { createAuth } from './auth.mjs';
+import { createR2Client } from './r2-client.mjs';
 
 import { IMAGE_PIPELINE_VERSION, MAX_IMAGE_BYTES, optimizeUploadedImage } from './image-pipeline.mjs';
 import { ContentGit, getContentGitConfig } from './content-git.mjs';
 import { MediaStore } from './media-store.mjs';
 
 import { createPublisher } from './publisher.mjs';
-
-const scryptAsync = promisify(scrypt);
+import { blogDate } from '../src/scripts/blog-date.mjs';
 
 export const createAdminServer = async ({ root = process.cwd(), env = process.env, publish } = {}) => {
 	const postsDir = resolve(root, 'src/content/posts');
@@ -103,60 +104,7 @@ export const createAdminServer = async ({ root = process.cwd(), env = process.en
 		}
 	};
 
-	const parseCookies = (req) => Object.fromEntries(
-		(req.headers.cookie ?? '')
-			.split(';')
-			.map((part) => part.trim())
-			.filter(Boolean)
-			.map((part) => {
-				const index = part.indexOf('=');
-				return [part.slice(0, index), decodeURIComponent(part.slice(index + 1))];
-			}),
-	);
-
-	const sign = (value) => createHmac('sha256', sessionSecret).update(value).digest('base64url');
-
-	const createSession = (user) => {
-		const payload = Buffer.from(JSON.stringify({
-			user,
-			exp: Date.now() + 7 * 24 * 60 * 60 * 1000,
-			nonce: randomBytes(12).toString('base64url'),
-		})).toString('base64url');
-
-		return `${payload}.${sign(payload)}`;
-	};
-
-	const verifySession = (token) => {
-		if (!sessionSecret || !token || !token.includes('.')) return false;
-		const [payload, signature] = token.split('.');
-		if (sign(payload) !== signature) return false;
-
-		try {
-			const data = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8'));
-			return data.user === username && data.exp > Date.now();
-		} catch {
-			return false;
-		}
-	};
-
-	const isAuthed = (req) => verifySession(parseCookies(req).blog_admin);
-	const isAllowed = (req) => authDisabled || isAuthed(req);
-
-	const verifyPassword = async (password) => {
-		if (!username || !passwordHash || !sessionSecret) return false;
-		const [scheme, n, r, p, salt, expected] = passwordHash.split('$');
-		if (scheme !== 'scrypt') return false;
-
-		const params = {
-			N: Number(n),
-			r: Number(r),
-			p: Number(p),
-			maxmem: 128 * 1024 * 1024,
-		};
-		const actual = await scryptAsync(password, Buffer.from(salt, 'base64url'), 64, params);
-		const expectedBuffer = Buffer.from(expected, 'base64url');
-		return actual.length === expectedBuffer.length && timingSafeEqual(actual, expectedBuffer);
-	};
+	const { isAllowed, verifyPassword, createSession } = createAuth({ username, passwordHash, sessionSecret, authDisabled });
 
 	const slugify = (value) => {
 		const slug = String(value ?? '')
@@ -166,64 +114,7 @@ export const createAdminServer = async ({ root = process.cwd(), env = process.en
 			.replace(/[^a-z0-9]+/g, '-')
 			.replace(/^-+|-+$/g, '');
 
-		return slug || `post-${new Date().toISOString().slice(0, 10)}-${Date.now().toString(36)}`;
-	};
-
-	const yamlValue = (value) => JSON.stringify(String(value ?? '').trim());
-
-	const buildMarkdown = ({ title, date, description, readTime, category, body }) => `---
-title: ${yamlValue(title)}
-date: ${yamlValue(date)}
-description: ${yamlValue(description)}
-readTime: ${yamlValue(readTime)}
-category: ${yamlValue(category)}
----
-
-${String(body ?? '').trim()}
-`;
-
-	const parseMarkdownPost = (slug, source) => {
-		const match = source.match(/^---\r?\n([\s\S]*?)\r?\n---\r?\n?([\s\S]*)$/);
-		if (!match) {
-			return {
-				slug,
-				title: slug,
-				date: '',
-				description: '',
-				readTime: '',
-				category: '日常',
-				body: source,
-			};
-		}
-
-		const frontmatter = {};
-		match[1].split(/\r?\n/).forEach((line) => {
-			const separator = line.indexOf(':');
-			if (separator === -1) return;
-			const key = line.slice(0, separator).trim();
-			let value = line.slice(separator + 1).trim();
-			if (
-				(value.startsWith('"') && value.endsWith('"')) ||
-				(value.startsWith("'") && value.endsWith("'"))
-			) {
-				try {
-					value = JSON.parse(value);
-				} catch {
-					value = value.slice(1, -1);
-				}
-			}
-			frontmatter[key] = value;
-		});
-
-		return {
-			slug,
-			title: frontmatter.title ?? slug,
-			date: frontmatter.date ?? '',
-			description: frontmatter.description ?? '',
-			readTime: frontmatter.readTime ?? '',
-			category: frontmatter.category === '笔记' ? '笔记' : '日常',
-			body: match[2].trim(),
-		};
+		return slug || `post-${blogDate()}-${Date.now().toString(36)}`;
 	};
 
 	const pathExists = async (path) => access(path).then(() => true, () => false);
@@ -243,6 +134,11 @@ ${String(body ?? '').trim()}
 		} finally {
 			await rm(transactionDir, { recursive: true, force: true }).catch(() => undefined);
 		}
+	};
+
+	const archiveVersion = async (slug, source) => {
+		await mkdir(trashPostsDir, { recursive: true });
+		await copyFile(source, resolve(trashPostsDir, `${slug}-${Date.now()}-${randomBytes(4).toString('hex')}.md`));
 	};
 
 	const runBuild = publish ?? createPublisher({ root, distDir });
@@ -301,108 +197,7 @@ ${String(body ?? '').trim()}
 
 	const readMediaLibrary = async () => mediaStore.list();
 
-	const hmac = (key, value, encoding) => createHmac('sha256', key).update(value).digest(encoding);
-	const sha256 = (value) => createHash('sha256').update(value).digest('hex');
-	const encodePath = (key) => key.split('/').map(encodeURIComponent).join('/');
-
-	const getR2Config = () => {
-		const {
-			R2_ACCOUNT_ID,
-			R2_ACCESS_KEY_ID,
-			R2_SECRET_ACCESS_KEY,
-			R2_BUCKET,
-			R2_PUBLIC_BASE_URL,
-		} = env;
-
-		if (!R2_ACCOUNT_ID || !R2_ACCESS_KEY_ID || !R2_SECRET_ACCESS_KEY || !R2_BUCKET || !R2_PUBLIC_BASE_URL) {
-			throw new Error('R2 environment variables are not configured');
-		}
-
-		return { R2_ACCOUNT_ID, R2_ACCESS_KEY_ID, R2_SECRET_ACCESS_KEY, R2_BUCKET, R2_PUBLIC_BASE_URL };
-	};
-
-	const createR2Key = ({ filename, hash, collection, suffix = '' }) => {
-		const now = new Date();
-		const folder = now.toISOString().slice(0, 7).replace('-', '/');
-		const prefix = normalizeMediaCollection(collection);
-		const basename = slugify(String(filename).replace(/\.[^.]+$/, ''));
-		return `${prefix}/${folder}/${basename}-${hash.slice(0, 12)}${suffix}.webp`;
-	};
-
-	const requestR2 = async ({ method, key, contentType = 'application/octet-stream', buffer = Buffer.alloc(0) }) => {
-		const {
-			R2_ACCOUNT_ID,
-			R2_ACCESS_KEY_ID,
-			R2_SECRET_ACCESS_KEY,
-			R2_BUCKET,
-		} = getR2Config();
-
-		const now = new Date();
-		const date = now.toISOString().slice(0, 10).replaceAll('-', '');
-		const amzDate = `${date}T${now.toISOString().slice(11, 19).replaceAll(':', '')}Z`;
-		const host = `${R2_ACCOUNT_ID}.r2.cloudflarestorage.com`;
-		const path = `/${R2_BUCKET}/${encodePath(key)}`;
-		const payloadHash = sha256(buffer);
-		const signedHeaders = 'content-type;host;x-amz-content-sha256;x-amz-date';
-		const canonicalHeaders = [
-			`content-type:${contentType}`,
-			`host:${host}`,
-			`x-amz-content-sha256:${payloadHash}`,
-			`x-amz-date:${amzDate}`,
-			'',
-		].join('\n');
-		const canonicalRequest = [method, path, '', canonicalHeaders, signedHeaders, payloadHash].join('\n');
-		const credentialScope = `${date}/auto/s3/aws4_request`;
-		const stringToSign = [
-			'AWS4-HMAC-SHA256',
-			amzDate,
-			credentialScope,
-			sha256(canonicalRequest),
-		].join('\n');
-		const dateKey = hmac(`AWS4${R2_SECRET_ACCESS_KEY}`, date);
-		const regionKey = hmac(dateKey, 'auto');
-		const serviceKey = hmac(regionKey, 's3');
-		const signingKey = hmac(serviceKey, 'aws4_request');
-		const signature = hmac(signingKey, stringToSign, 'hex');
-		const authorization = `AWS4-HMAC-SHA256 Credential=${R2_ACCESS_KEY_ID}/${credentialScope}, SignedHeaders=${signedHeaders}, Signature=${signature}`;
-
-		const response = await fetch(`https://${host}${path}`, {
-			method,
-			headers: {
-				authorization,
-				'content-type': contentType,
-				'x-amz-content-sha256': payloadHash,
-				'x-amz-date': amzDate,
-			},
-			body: method === 'DELETE' ? undefined : buffer,
-		});
-
-		if (!response.ok) {
-			throw new Error(`R2 ${method} failed: ${response.status} ${await response.text()}`);
-		}
-		return response;
-	};
-
-	const uploadToR2 = async ({ key, contentType, buffer }) => {
-		const { R2_PUBLIC_BASE_URL } = getR2Config();
-		await requestR2({ method: 'PUT', key, contentType, buffer });
-
-		return {
-			key,
-			url: `${R2_PUBLIC_BASE_URL.replace(/\/$/, '')}/${key}`,
-		};
-	};
-
-	const deleteFromR2 = async (key) => {
-		if (!key) return;
-		await requestR2({ method: 'DELETE', key }).catch((error) => {
-			console.error(JSON.stringify({
-				message: 'R2 cleanup failed',
-				key,
-				error: error instanceof Error ? error.message : String(error),
-			}));
-		});
-	};
+	const { sha256, createR2Key, uploadToR2, deleteFromR2 } = createR2Client(env, slugify, normalizeMediaCollection);
 
 	const requireAuth = (req, res) => {
 		if (isAllowed(req)) return true;
@@ -475,6 +270,17 @@ ${String(body ?? '').trim()}
 				const collection = url.searchParams.get('collection');
 				const items = (await readMediaLibrary())
 					.filter((item) => !collection || normalizeMediaCollection(item.collection) === normalizeMediaCollection(collection));
+				if (collection === 'photos' && items.length) {
+					const files = (await readdir(postsDir)).filter((file) => file.endsWith('.md'));
+					const refs = new Map();
+					for (const file of files) {
+						const body = await readFile(resolve(postsDir, file), 'utf8');
+						for (const url of new Set(body.match(/https?:\/\/[^\s"'<>\])]+/g) ?? [])) {
+							refs.set(url, (refs.get(url) ?? 0) + 1);
+						}
+					}
+					for (const item of items) item.references = (refs.get(item.url) ?? 0) + (refs.get(item.thumbnailUrl) ?? 0);
+				}
 				json(res, 200, { ok: true, items });
 				return;
 			}
@@ -482,6 +288,44 @@ ${String(body ?? '').trim()}
 			if (req.method === 'GET' && url.pathname === '/admin-api/posts') {
 				if (!requireAuth(req, res)) return;
 				json(res, 200, { ok: true, posts: await listPosts() });
+				return;
+			}
+
+			const version = url.pathname.match(/^\/admin-api\/versions(?:\/([^/]+))?$/);
+			if (version && ['GET', 'POST'].includes(req.method)) {
+				if (!requireAuth(req, res)) return;
+				const id = version[1];
+				if (!id && req.method === 'GET') {
+					json(res, 200, { items: await listVersions(trashPostsDir) });
+					return;
+				}
+				const match = versionPattern.exec(id);
+				if (!match) return json(res, 400, { error: '版本编号无效' });
+				const slug = match[1];
+				const file = resolve(trashPostsDir, id);
+				if (req.method === 'GET') {
+					json(res, 200, { post: parseMarkdownPost(slug, await readFile(file, 'utf8')) });
+					return;
+				}
+				const { replace } = await readJson(req, 1024);
+				await withMutationLock(async () => {
+					const target = safePostPath(slug);
+					const source = await readFile(file, 'utf8');
+					const exists = await pathExists(target);
+					if (exists && replace !== true) throw Object.assign(new Error('已有同名文章'), { statusCode: 409 });
+					const previous = exists ? await readFile(target) : null;
+					if (exists) await archiveVersion(slug, target);
+					await mkdir(postsDir, { recursive: true });
+					await atomicWriteFile(target, source);
+					try { await rebuildIfNeeded(); }
+					catch (error) {
+						if (previous) await atomicWriteFile(target, previous);
+						else await rm(target, { force: true });
+						throw error;
+					}
+				});
+				const gitSync = await withMutationLock(() => syncContentAfterMutation(`Restore post: ${slug}`));
+				json(res, 200, { ok: true, slug, gitSync });
 				return;
 			}
 
@@ -499,21 +343,21 @@ ${String(body ?? '').trim()}
 				const body = await readJson(req, 2 * 1024 * 1024);
 				const nextSlug = slugify(body.slug || body.title || currentSlug);
 				const category = body.category === '笔记' ? '笔记' : '日常';
-				const date = body.date || new Date().toISOString().slice(0, 10);
+				const date = body.date || blogDate();
 
 				if (!body.title || !body.description || !body.body) {
 					json(res, 400, { ok: false, error: '标题、描述和正文不能为空' });
 					return;
 				}
 
-				const markdown = buildMarkdown({
+				const changes = {
 					title: body.title,
 					date,
 					description: body.description,
 					readTime: body.readTime || '3 分钟',
 					category,
 					body: body.body,
-				});
+				};
 
 				const buildOutput = await withMutationLock(async () => {
 					const currentPath = safePostPath(currentSlug);
@@ -521,11 +365,13 @@ ${String(body ?? '').trim()}
 					const transactionDir = await createTransactionDir('post-update');
 					const backupPath = resolve(transactionDir, `${currentSlug}.md`);
 					let succeeded = false;
-					await readFile(currentPath, 'utf8');
+					const previous = await readFile(currentPath, 'utf8');
+					const markdown = buildMarkdown(changes, previous, currentSlug, nextSlug);
 
 					try {
 						if (nextSlug === currentSlug) {
 							await copyFile(currentPath, backupPath);
+							await archiveVersion(currentSlug, backupPath);
 							await atomicWriteFile(currentPath, markdown, 'utf8');
 							try {
 								const output = await rebuildIfNeeded();
@@ -603,7 +449,7 @@ ${String(body ?? '').trim()}
 				if (!requireAuth(req, res)) return;
 				const body = await readJson(req, 2 * 1024 * 1024);
 				const category = body.category === '笔记' ? '笔记' : '日常';
-				const date = body.date || new Date().toISOString().slice(0, 10);
+				const date = body.date || blogDate();
 				const slug = slugify(body.slug || body.title);
 
 				if (!body.title || !body.description || !body.body) {
@@ -649,6 +495,37 @@ ${String(body ?? '').trim()}
 				return;
 			}
 
+			if (req.method === 'POST' && url.pathname === '/admin-api/photos') {
+				if (!requireAuth(req, res)) return;
+				const { ids, action, title, description, takenOn } = await readJson(req, 128 * 1024);
+				if (!Array.isArray(ids) || !ids.length || !['publish', 'remove', 'restore', 'edit'].includes(action)
+					|| (action !== 'publish' && ids.length !== 1)
+					|| (takenOn && (!/^\d{4}-\d{2}-\d{2}$/.test(takenOn) || !Number.isFinite(Date.parse(takenOn)) || new Date(takenOn).toISOString().slice(0, 10) !== takenOn))) {
+					return json(res, 400, { error: '请检查照片和拍摄日期' });
+				}
+				const changed = await withMutationLock(async () => {
+					const wanted = new Set(ids);
+					const photos = mediaStore.list('photos').filter((item) => wanted.has(item.id));
+					if (photos.length !== wanted.size) throw Object.assign(new Error('照片不存在'), { statusCode: 404 });
+					const previous = photos.filter(({ photo }) => action !== 'publish' || photo.pending);
+					if (!previous.length) return 0;
+					const next = previous.map(({ id, photo }) => {
+						if (action === 'edit') return { id, photo: { ...photo, title: String(title ?? '').trim().slice(0, 120),
+							description: String(description ?? '').trim().slice(0, 1000), takenOn: takenOn || '' } };
+						return { id, photo: { ...photo, pending: false, removed: action === 'remove' } };
+					});
+					mediaStore.updatePhotos(next);
+					try { await rebuildIfNeeded(); }
+					catch (error) {
+						mediaStore.updatePhotos(previous);
+						throw error;
+					}
+					return next.length;
+				});
+				json(res, 200, { ok: true, changed, built: autoBuild && !!changed });
+				return;
+			}
+
 			if (req.method === 'POST' && url.pathname === '/admin-api/upload') {
 				if (!requireAuth(req, res)) return;
 				const requestContentType = String(req.headers['content-type'] ?? '').split(';')[0].trim().toLowerCase();
@@ -670,10 +547,14 @@ ${String(body ?? '').trim()}
 
 				const hash = sha256(buffer);
 				const collection = normalizeMediaCollection(body.collection);
-				const optimized = await optimizeUploadedImage(buffer, { collection });
+				const pending = collection === 'photos' && req.headers['x-photo-batch'] === '1';
+				// Wait for any pending photo build to commit or roll back before reusing its row.
+				const findExisting = () => mediaStore.findReusable(hash, collection, IMAGE_PIPELINE_VERSION);
+				const cached = await withMutationLock(findExisting);
+				const optimized = cached ? null : await optimizeUploadedImage(buffer, { collection });
 
-				const result = await withMutationLock(async () => {
-					const existing = mediaStore.findReusable(hash, collection, IMAGE_PIPELINE_VERSION);
+				const result = cached ? { reused: true, item: cached, buildOutput: '' } : await withMutationLock(async () => {
+					const existing = findExisting();
 					if (existing) return { reused: true, item: existing, buildOutput: '' };
 
 					const fullKey = createR2Key({ filename: body.filename, hash, collection });
@@ -701,6 +582,7 @@ ${String(body ?? '').trim()}
 						const item = {
 							id: randomBytes(8).toString('hex'),
 							pipelineVersion: IMAGE_PIPELINE_VERSION,
+							photo: pending ? { pending: true } : {},
 							collection,
 							filename: body.filename,
 							contentType: optimized.full.contentType,
@@ -720,7 +602,7 @@ ${String(body ?? '').trim()}
 						const replacedItems = mediaStore.upsert(item);
 
 						try {
-							const buildOutput = collection === 'photos' ? await rebuildIfNeeded() : '';
+							const buildOutput = collection === 'photos' && !pending ? await rebuildIfNeeded() : '';
 							return { reused: false, item, buildOutput };
 						} catch (error) {
 							mediaStore.rollbackUpsert(item.id, replacedItems);
@@ -738,7 +620,7 @@ ${String(body ?? '').trim()}
 					reused: result.reused,
 					item: result.item,
 					url: result.item.url,
-					built: !result.reused && collection === 'photos' && autoBuild,
+					built: !result.reused && collection === 'photos' && !pending && autoBuild,
 					buildOutput: result.buildOutput,
 				});
 				return;

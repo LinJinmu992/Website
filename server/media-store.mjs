@@ -4,13 +4,14 @@ import { existsSync, readFileSync } from 'node:fs';
 import { dirname } from 'node:path';
 
 const columns = [
-	'id', 'pipeline_version', 'collection', 'filename', 'content_type', 'size', 'original_size',
+	'id', 'photo_meta', 'pipeline_version', 'collection', 'filename', 'content_type', 'size', 'original_size',
 	'width', 'height', 'hash', 'key', 'url', 'thumbnail_key', 'thumbnail_url',
 	'thumbnail_width', 'thumbnail_height', 'created_at',
 ];
 
 const toRow = (item) => ({
 	id: item.id,
+	photo_meta: JSON.stringify(item.photo ?? {}),
 	pipeline_version: item.pipelineVersion ?? null,
 	collection: item.collection === 'photos' ? 'photos' : 'blog',
 	filename: item.filename,
@@ -31,6 +32,7 @@ const toRow = (item) => ({
 
 const fromRow = (row) => ({
 	id: row.id,
+	photo: row.photo_meta ? JSON.parse(row.photo_meta) : {},
 	pipelineVersion: row.pipeline_version ?? undefined,
 	collection: row.collection,
 	filename: row.filename,
@@ -114,6 +116,10 @@ export class MediaStore {
 		const database = new DatabaseSync(dbPath);
 		try {
 			createSchema(database);
+			if (!database.prepare('PRAGMA table_info(media_items)').all().some((column) => column.name === 'photo_meta')) {
+				database.exec('ALTER TABLE media_items ADD COLUMN photo_meta TEXT');
+			}
+			database.exec('CREATE INDEX IF NOT EXISTS media_hash ON media_items(hash, collection, pipeline_version)');
 			const store = new MediaStore(database, dbPath);
 			await store.migrateLegacyJson(legacyJsonPath);
 			return store;
@@ -181,6 +187,20 @@ export class MediaStore {
 		try {
 			this.statements.deleteById.run(itemId);
 			for (const item of replacedItems) this.statements.insert.run(toRow(item));
+			this.database.exec('COMMIT');
+		} catch (error) {
+			this.database.exec('ROLLBACK');
+			throw error;
+		}
+	}
+
+	updatePhotos(items) {
+		const update = this.database.prepare("UPDATE media_items SET photo_meta = ? WHERE id = ? AND collection = 'photos'");
+		this.database.exec('BEGIN IMMEDIATE');
+		try {
+			for (const item of items) {
+				if (!update.run(JSON.stringify(item.photo), item.id).changes) throw new Error('照片不存在');
+			}
 			this.database.exec('COMMIT');
 		} catch (error) {
 			this.database.exec('ROLLBACK');

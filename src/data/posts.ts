@@ -1,6 +1,7 @@
 import type { MarkdownInstance } from 'astro';
 
 export interface PostFrontmatter {
+	previousSlugs?: string[];
 	title: string;
 	date: string;
 	description: string;
@@ -26,6 +27,8 @@ export const posts = Object.entries(modules)
 			description,
 			readTime,
 			category,
+			previousSlugs: Array.isArray(markdown.frontmatter.previousSlugs) ? markdown.frontmatter.previousSlugs : [],
+			headings: markdown.getHeadings().filter(({ depth }) => depth === 2 || depth === 3),
 			Content: markdown.Content,
 		};
 	})
