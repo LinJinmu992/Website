@@ -45,9 +45,39 @@ const nav = [
 			<meta property="og:locale" content="zh_CN" />
 		</>}
 		<script is:inline>
-			const saved = localStorage.getItem('theme');
-			const dark = saved === 'dark' || (!saved && matchMedia('(prefers-color-scheme: dark)').matches);
-			document.documentElement.dataset.theme = dark ? 'dark' : 'light';
+			(() => {
+				const key = 'linjinmu:theme-override';
+				let override = '';
+				let timer;
+				const update = (toggle = false) => {
+					const now = new Date();
+					const hour = now.getHours();
+					const daytime = hour >= 7 && hour < 19;
+					const next = new Date(now);
+					next.setHours(hour < 7 ? 7 : daytime ? 19 : 31, 0, 0, 0);
+					const boundary = String(next.getTime());
+					if (toggle) {
+						override = override === boundary ? '' : boundary;
+						try { localStorage.setItem(key, override); } catch {}
+					} else {
+						try { override = localStorage.getItem(key) || ''; } catch {}
+					}
+					const dark = override === boundary ? daytime : !daytime;
+					const theme = dark ? 'dark' : 'light';
+					if (document.documentElement.dataset.theme !== theme) {
+						document.documentElement.dataset.theme = theme;
+						document.querySelector('meta[name="theme-color"]').content = dark ? '#1c1c1a' : '#f7f6f2';
+						window.dispatchEvent(new Event('themechange'));
+					}
+					clearTimeout(timer);
+					timer = setTimeout(update, next.getTime() - now.getTime());
+				};
+				update();
+				window.addEventListener('pageshow', () => update());
+				document.addEventListener('visibilitychange', () => { if (!document.hidden) update(); });
+				window.addEventListener('storage', (event) => { if (event.key === key) update(); });
+				window.addEventListener('toggletheme', () => update(true));
+			})();
 		</script>
 	</head>
 	<body>
@@ -96,7 +126,7 @@ const nav = [
 							</a>
 						))}
 					</nav>
-					<button class="theme-toggle" type="button" aria-label="切换明暗主题">
+					<button class="theme-toggle" type="button" aria-label="切换明暗主题" title="按当地时间 7:00 和 19:00 自动切换，点击可临时切换">
 						<svg class="sun" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3.5"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41"/></svg>
 						<svg class="moon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 15.2A8.5 8.5 0 0 1 8.8 4 8.5 8.5 0 1 0 20 15.2Z"/></svg>
 					</button>
@@ -149,11 +179,9 @@ const nav = [
 				}, 1300);
 			};
 
-			button?.addEventListener('click', () => {
-				const next = document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark';
-				document.documentElement.dataset.theme = next;
-				localStorage.setItem('theme', next);
-				if (next === 'dark') wakeMeteors();
+			button?.addEventListener('click', () => window.dispatchEvent(new Event('toggletheme')));
+			window.addEventListener('themechange', () => {
+				if (document.documentElement.dataset.theme === 'dark') wakeMeteors();
 				else meteorSky?.classList.remove('is-starting');
 			});
 

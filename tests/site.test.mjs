@@ -7,6 +7,34 @@ import { chromium } from 'playwright';
 const dist = resolve(process.env.BLOG_DIST_DIR || 'dist');
 const origin = 'https://blog.test';
 
+test('theme follows local 07:00 and 19:00 boundaries and expires manual overrides', async (t) => {
+	const browser = await chromium.launch({ channel: process.env.PLAYWRIGHT_CHANNEL || undefined });
+	t.after(() => browser.close());
+	const page = await browser.newPage({ timezoneId: 'Asia/Hong_Kong', reducedMotion: 'reduce' });
+	await page.route('**/*', (route) => {
+		const url = new URL(route.request().url());
+		if (url.origin !== origin) return route.abort();
+		return route.fulfill({ path: resolve(dist, url.pathname === '/' ? 'index.html' : '.' + url.pathname) });
+	});
+	await page.clock.install({ time: new Date('2026-12-12T06:58:00+08:00') });
+	await page.clock.pauseAt(new Date('2026-12-12T06:59:59+08:00'));
+	await page.goto(origin);
+	const theme = () => page.locator('html').getAttribute('data-theme');
+	assert.equal(await theme(), 'dark');
+	await page.clock.fastForward(1000);
+	assert.equal(await theme(), 'light');
+	await page.clock.fastForward('12:00:00');
+	assert.equal(await theme(), 'dark');
+	await page.locator('.theme-toggle').dispatchEvent('click');
+	assert.equal(await theme(), 'light');
+	await page.reload();
+	assert.equal(await theme(), 'light');
+	await page.clock.fastForward('12:00:00');
+	assert.equal(await theme(), 'light');
+	await page.clock.fastForward('12:00:00');
+	assert.equal(await theme(), 'dark');
+});
+
 test('built pages expose valid feeds, search, preview and a single mobile batch publication', async (t) => {
 	const browser = await chromium.launch({ headless: true, channel: process.env.PLAYWRIGHT_CHANNEL || undefined });
 	t.after(() => browser.close());
