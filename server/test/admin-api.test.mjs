@@ -55,7 +55,7 @@ const fixture = async (t, { authenticated = true, media = [] } = {}) => {
 			server.closeAllConnections();
 		});
 		assert.ok(resolve(root).startsWith(resolve(tmpdir()) + sep));
-		await fs.rm(root, { recursive: true, force: true });
+		await fs.rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 	});
 	const request = async (path, method = 'GET', body, cookie) => {
 		const response = await fetch(`http://127.0.0.1:${server.address().port}/admin-api${path}`, {
@@ -104,6 +104,12 @@ test('failed builds roll back article creation, edit, rename and deletion throug
 	assert.equal((await request('/posts/first', 'PUT', { ...post, body: 'changed' })).status, 500);
 	assert.equal((await request('/posts/first', 'PUT', { ...post, slug: 'renamed' })).status, 500);
 	assert.equal((await request('/posts/first', 'DELETE')).status, 500);
+	// Windows can keep a delete-pending temporary directory entry for a few milliseconds.
+	if (process.platform === 'win32') {
+		for (let retry = 0; retry < 5 && (await fs.readdir(postsDir)).length !== 1; retry++) {
+			await new Promise((resolve) => setTimeout(resolve, 100));
+		}
+	}
 	assert.deepEqual(await fs.readdir(postsDir), ['first.md']);
 	assert.equal(await fs.readFile(join(postsDir, 'first.md'), 'utf8'), previous);
 	assert.equal(await fs.readFile(join(distDir, 'index.html'), 'utf8'), 'first.md');

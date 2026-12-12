@@ -1,0 +1,4 @@
+{
+	"formatter": { "indentStyle": "tab", "lineWidth": 110 },
+	"javascript": { "formatter": { "quoteStyle": "single" } }
+}

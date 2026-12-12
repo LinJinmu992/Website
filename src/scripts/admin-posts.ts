@@ -63,7 +63,6 @@ window.addEventListener('beforeunload', (event) => {
 	if (!isDirty() && !busy) return;
 	saveDraft();
 	event.preventDefault();
-	event.returnValue = true;
 });
 logoutButton?.addEventListener('click', (event) => {
 	if (isDirty() && !window.confirm('退出登录将丢弃未保存的修改，确定退出吗？')) {
@@ -308,7 +307,7 @@ refreshPostsButton?.addEventListener('click', loadPosts);
 newPostButton?.addEventListener('click', () => {
 	loadVersion++;
 	resetEditor();
-	editorStatus && (editorStatus.textContent = '正在新建文章。');
+	if (editorStatus) editorStatus.textContent = '正在新建文章。';
 	if (managerStatus) managerStatus.textContent = '';
 	showEditor();
 	editorForm?.scrollIntoView({ block: 'start', behavior: 'smooth' });
@@ -317,7 +316,7 @@ cancelEditButton?.addEventListener('click', () => {
 	if (busy || (isDirty() && !window.confirm('丢弃未保存的修改并返回文章管理？'))) return;
 	clearDraft();
 	resetEditor();
-	editorStatus && (editorStatus.textContent = '');
+	if (editorStatus) editorStatus.textContent = '';
 	showPostManager();
 });
 deletePostButton?.addEventListener('click', async () => {
@@ -395,6 +394,11 @@ editorForm?.addEventListener('submit', async (event) => {
 	const submitted = snapshot();
 	const form = JSON.parse(submitted);
 	const originalSlug = String(form.originalSlug || '');
+	if (originalSlug && form.slug !== originalSlug && !confirm('更改文章地址？旧地址将跳转到新地址。')) {
+		setBusy(false);
+		if (editorStatus) editorStatus.textContent = '尚未保存修改。';
+		return;
+	}
 	const method = originalSlug ? 'PUT' : 'POST';
 	const path = originalSlug ? `/admin-api/posts/${encodeURIComponent(originalSlug)}` : '/admin-api/posts';
 

@@ -1,5 +1,5 @@
 {
   "extends": "astro/tsconfigs/strict",
   "include": [".astro/types.d.ts", "**/*"],
-  "exclude": ["dist"]
+  "exclude": ["dist", ".admin-tmp", "runtime", "server/data", "linjinmu-image-worker/node_modules"]
 }

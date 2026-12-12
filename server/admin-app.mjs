@@ -1,9 +1,10 @@
 import { buildMarkdown, parseMarkdownPost, listVersions, versionPattern } from './post-store.mjs';
 import { createServer } from 'node:http';
-import { createHash, createHmac, randomBytes, scrypt, timingSafeEqual } from 'node:crypto';
+import { randomBytes } from 'node:crypto';
 import { access, copyFile, mkdir, readFile, readdir, rename, rm, utimes, writeFile } from 'node:fs/promises';
 import { dirname, resolve } from 'node:path';
-import { promisify } from 'node:util';
+import { createAuth } from './auth.mjs';
+import { createR2Client } from './r2-client.mjs';
 
 import { IMAGE_PIPELINE_VERSION, MAX_IMAGE_BYTES, optimizeUploadedImage } from './image-pipeline.mjs';
 import { ContentGit, getContentGitConfig } from './content-git.mjs';
@@ -11,8 +12,6 @@ import { MediaStore } from './media-store.mjs';
 
 import { createPublisher } from './publisher.mjs';
 import { blogDate } from '../src/scripts/blog-date.mjs';
-
-const scryptAsync = promisify(scrypt);
 
 export const createAdminServer = async ({ root = process.cwd(), env = process.env, publish } = {}) => {
 	const postsDir = resolve(root, 'src/content/posts');
@@ -105,60 +104,7 @@ export const createAdminServer = async ({ root = process.cwd(), env = process.en
 		}
 	};
 
-	const parseCookies = (req) => Object.fromEntries(
-		(req.headers.cookie ?? '')
-			.split(';')
-			.map((part) => part.trim())
-			.filter(Boolean)
-			.map((part) => {
-				const index = part.indexOf('=');
-				return [part.slice(0, index), decodeURIComponent(part.slice(index + 1))];
-			}),
-	);
-
-	const sign = (value) => createHmac('sha256', sessionSecret).update(value).digest('base64url');
-
-	const createSession = (user) => {
-		const payload = Buffer.from(JSON.stringify({
-			user,
-			exp: Date.now() + 7 * 24 * 60 * 60 * 1000,
-			nonce: randomBytes(12).toString('base64url'),
-		})).toString('base64url');
-
-		return `${payload}.${sign(payload)}`;
-	};
-
-	const verifySession = (token) => {
-		if (!sessionSecret || !token || !token.includes('.')) return false;
-		const [payload, signature] = token.split('.');
-		if (sign(payload) !== signature) return false;
-
-		try {
-			const data = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8'));
-			return data.user === username && data.exp > Date.now();
-		} catch {
-			return false;
-		}
-	};
-
-	const isAuthed = (req) => verifySession(parseCookies(req).blog_admin);
-	const isAllowed = (req) => authDisabled || isAuthed(req);
-
-	const verifyPassword = async (password) => {
-		if (!username || !passwordHash || !sessionSecret) return false;
-		const [scheme, n, r, p, salt, expected] = passwordHash.split('$');
-		if (scheme !== 'scrypt') return false;
-
-		const params = {
-			N: Number(n),
-			r: Number(r),
-			p: Number(p),
-			maxmem: 128 * 1024 * 1024,
-		};
-		const actual = await scryptAsync(password, Buffer.from(salt, 'base64url'), 64, params);
-		const expectedBuffer = Buffer.from(expected, 'base64url');
-		return actual.length === expectedBuffer.length && timingSafeEqual(actual, expectedBuffer);
-	};
+	const { isAllowed, verifyPassword, createSession } = createAuth({ username, passwordHash, sessionSecret, authDisabled });
 
 	const slugify = (value) => {
 		const slug = String(value ?? '')
@@ -251,108 +197,7 @@ export const createAdminServer = async ({ root = process.cwd(), env = process.en
 
 	const readMediaLibrary = async () => mediaStore.list();
 
-	const hmac = (key, value, encoding) => createHmac('sha256', key).update(value).digest(encoding);
-	const sha256 = (value) => createHash('sha256').update(value).digest('hex');
-	const encodePath = (key) => key.split('/').map(encodeURIComponent).join('/');
-
-	const getR2Config = () => {
-		const {
-			R2_ACCOUNT_ID,
-			R2_ACCESS_KEY_ID,
-			R2_SECRET_ACCESS_KEY,
-			R2_BUCKET,
-			R2_PUBLIC_BASE_URL,
-		} = env;
-
-		if (!R2_ACCOUNT_ID || !R2_ACCESS_KEY_ID || !R2_SECRET_ACCESS_KEY || !R2_BUCKET || !R2_PUBLIC_BASE_URL) {
-			throw new Error('R2 environment variables are not configured');
-		}
-
-		return { R2_ACCOUNT_ID, R2_ACCESS_KEY_ID, R2_SECRET_ACCESS_KEY, R2_BUCKET, R2_PUBLIC_BASE_URL };
-	};
-
-	const createR2Key = ({ filename, hash, collection, suffix = '' }) => {
-		const now = new Date();
-		const folder = now.toISOString().slice(0, 7).replace('-', '/');
-		const prefix = normalizeMediaCollection(collection);
-		const basename = slugify(String(filename).replace(/\.[^.]+$/, ''));
-		return `${prefix}/${folder}/${basename}-${hash.slice(0, 12)}${suffix}.webp`;
-	};
-
-	const requestR2 = async ({ method, key, contentType = 'application/octet-stream', buffer = Buffer.alloc(0) }) => {
-		const {
-			R2_ACCOUNT_ID,
-			R2_ACCESS_KEY_ID,
-			R2_SECRET_ACCESS_KEY,
-			R2_BUCKET,
-		} = getR2Config();
-
-		const now = new Date();
-		const date = now.toISOString().slice(0, 10).replaceAll('-', '');
-		const amzDate = `${date}T${now.toISOString().slice(11, 19).replaceAll(':', '')}Z`;
-		const host = `${R2_ACCOUNT_ID}.r2.cloudflarestorage.com`;
-		const path = `/${R2_BUCKET}/${encodePath(key)}`;
-		const payloadHash = sha256(buffer);
-		const signedHeaders = 'content-type;host;x-amz-content-sha256;x-amz-date';
-		const canonicalHeaders = [
-			`content-type:${contentType}`,
-			`host:${host}`,
-			`x-amz-content-sha256:${payloadHash}`,
-			`x-amz-date:${amzDate}`,
-			'',
-		].join('\n');
-		const canonicalRequest = [method, path, '', canonicalHeaders, signedHeaders, payloadHash].join('\n');
-		const credentialScope = `${date}/auto/s3/aws4_request`;
-		const stringToSign = [
-			'AWS4-HMAC-SHA256',
-			amzDate,
-			credentialScope,
-			sha256(canonicalRequest),
-		].join('\n');
-		const dateKey = hmac(`AWS4${R2_SECRET_ACCESS_KEY}`, date);
-		const regionKey = hmac(dateKey, 'auto');
-		const serviceKey = hmac(regionKey, 's3');
-		const signingKey = hmac(serviceKey, 'aws4_request');
-		const signature = hmac(signingKey, stringToSign, 'hex');
-		const authorization = `AWS4-HMAC-SHA256 Credential=${R2_ACCESS_KEY_ID}/${credentialScope}, SignedHeaders=${signedHeaders}, Signature=${signature}`;
-
-		const response = await fetch(`https://${host}${path}`, {
-			method,
-			headers: {
-				authorization,
-				'content-type': contentType,
-				'x-amz-content-sha256': payloadHash,
-				'x-amz-date': amzDate,
-			},
-			body: method === 'DELETE' ? undefined : buffer,
-		});
-
-		if (!response.ok) {
-			throw new Error(`R2 ${method} failed: ${response.status} ${await response.text()}`);
-		}
-		return response;
-	};
-
-	const uploadToR2 = async ({ key, contentType, buffer }) => {
-		const { R2_PUBLIC_BASE_URL } = getR2Config();
-		await requestR2({ method: 'PUT', key, contentType, buffer });
-
-		return {
-			key,
-			url: `${R2_PUBLIC_BASE_URL.replace(/\/$/, '')}/${key}`,
-		};
-	};
-
-	const deleteFromR2 = async (key) => {
-		if (!key) return;
-		await requestR2({ method: 'DELETE', key }).catch((error) => {
-			console.error(JSON.stringify({
-				message: 'R2 cleanup failed',
-				key,
-				error: error instanceof Error ? error.message : String(error),
-			}));
-		});
-	};
+	const { sha256, createR2Key, uploadToR2, deleteFromR2 } = createR2Client(env, slugify, normalizeMediaCollection);
 
 	const requireAuth = (req, res) => {
 		if (isAllowed(req)) return true;

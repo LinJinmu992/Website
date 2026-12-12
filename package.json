@@ -7,6 +7,10 @@
   },
   "scripts": {
     "dev": "node scripts/dev.mjs",
+    "check": "astro check && tsc --noEmit",
+    "lint": "biome lint server scripts src/scripts src/data tests --diagnostic-level=error",
+    "format": "biome format --write server scripts src/scripts src/data tests",
+    "verify": "npm run check && npm run lint && npm test && npm --prefix linjinmu-image-worker test && npm run test:browser && npm run build && node --test tests/site.test.mjs",
     "dev:web": "astro dev",
     "build": "astro build",
     "build:publish": "node scripts/publish.mjs",
@@ -22,7 +26,6 @@
     "hash-password": "node scripts/hash-password.mjs"
   },
   "dependencies": {
-    "@fontsource-variable/noto-sans-sc": "^5.2.10",
     "@fontsource-variable/noto-serif-sc": "^5.2.10",
     "astro": "7.3.2",
     "js-yaml": "^5.6.0",
@@ -30,6 +33,12 @@
     "sharp": "0.35.4"
   },
   "devDependencies": {
-    "playwright": "^1.63.0"
+    "@astrojs/check": "0.9.6",
+    "@astrojs/language-server": "2.16.1",
+    "@biomejs/biome": "^2.6.10",
+    "@types/markdown-it": "^14.2.0",
+    "@types/node": "^22.20.8",
+    "playwright": "^1.63.0",
+    "typescript": "^5.9.3"
   }
 }
