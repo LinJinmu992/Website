@@ -91,7 +91,7 @@ test('admin HTTP API publishes, edits, renames and deletes articles with collisi
 	await assert.rejects(fs.access(join(postsDir, 'first.md')), { code: 'ENOENT' });
 	assert.equal((await request('/posts/renamed', 'DELETE')).status, 200);
 	assert.equal(await fs.readFile(join(distDir, 'index.html'), 'utf8'), 'other.md');
-	assert.equal((await fs.readdir(join(root, 'server/trash/posts'))).length, 2);
+	assert.equal((await fs.readdir(join(root, 'server/trash/posts'))).length, 3);
 });
 
 test('failed builds roll back article creation, edit, rename and deletion through HTTP', async (t) => {
@@ -154,4 +154,24 @@ test('matching media bypasses decoding only for the same collection and pipeline
 	assert.equal((await request('/upload', 'POST', { ...body, collection: 'blog' })).status, 400);
 	const stale = await fixture(t, { media: [{ ...item, pipelineVersion: IMAGE_PIPELINE_VERSION - 1 }] });
 	assert.equal((await stale.request('/upload', 'POST', body)).status, 400);
+});
+
+test('versions preserve YAML, reject collisions and roll back failed restores', async (t) => {
+	const { request, mode, postsDir } = await fixture(t);
+	const file = join(postsDir, 'first.md');
+	await fs.writeFile(file, '---\ntitle: First\ndescription: |\n  Line one\n  Line two\ntags: [example]\n---\nOld');
+	assert.match((await request('/posts/first')).data.post.description, /Line two/);
+	assert.equal((await request('/posts/first', 'PUT', post)).status, 200);
+	assert.match(await fs.readFile(file, 'utf8'), /example/);
+	const [{ id }] = (await request('/versions')).data.items;
+	const path = '/versions/' + id;
+	assert.equal((await request(path)).data.post.body, 'Old');
+	assert.equal((await request(path, 'POST', {})).status, 409);
+	mode.failBuild = true;
+	assert.equal((await request(path, 'POST', { replace: true })).status, 500);
+	assert.equal((await request('/posts/first')).data.post.body, post.body);
+	mode.failBuild = false;
+	await request('/posts/first', 'DELETE');
+	assert.equal((await request(path, 'POST', {})).status, 200);
+	assert.equal((await request('/posts/first')).data.post.body, 'Old');
 });

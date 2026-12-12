@@ -22,7 +22,14 @@ import '../styles/admin-posts.css';
 					<button type="button" data-new-post>新建文章</button>
 				</div>
 			</div>
-			<p class="status" data-manager-status></p>
+			<div class="manager-actions">
+				<input type="search" data-search-post placeholder="搜索标题、摘要或分类" aria-label="搜索文章" />
+				<button class="ghost" type="button" data-versions>回收站与历史版本</button>
+				<button class="ghost" type="button" data-sync hidden>同步文章</button>
+				<span class="status" data-git></span>
+			</div>
+			<section data-history hidden></section>
+			<p class="status" role="status" data-manager-status></p>
 			<div class="post-admin-list" data-post-list>
 				<p class="empty">正在加载文章…</p>
 			</div>
@@ -55,7 +62,7 @@ import '../styles/admin-posts.css';
 				</label>
 				<label>
 					<span>阅读时间</span>
-					<input name="readTime" value="3 分钟" />
+					<input name="readTime" placeholder="自动估算，可手动修改" />
 				</label>
 			</div>
 
@@ -67,8 +74,9 @@ import '../styles/admin-posts.css';
 			<div class="toolbar">
 				<label class="upload">
 					<input type="file" accept="image/jpeg,image/png,image/webp,image/avif" data-image />
-					上传图片到 R2
+					上传图片
 				</label>
+				<span>支持粘贴或拖入图片</span>
 				<span data-upload-status></span>
 			</div>
 
@@ -90,6 +98,10 @@ import '../styles/admin-posts.css';
 				<textarea name="body" required placeholder="从这里开始写。支持 Markdown。"></textarea>
 			</label>
 
+			<details data-preview>
+				<summary>实时预览</summary>
+				<div class="markdown-preview"></div>
+			</details>
 			<div class="actions">
 				<button type="submit" data-submit-post>发布文章</button>
 				<button class="danger" type="button" data-delete-post hidden>删除文章</button>
@@ -97,4 +109,5 @@ import '../styles/admin-posts.css';
 			</div>
 		</form>
 	<script src="../scripts/admin-posts.ts"></script>
+	<script src="../scripts/editor-preview.ts"></script>
 </AdminShell>

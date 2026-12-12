@@ -1,3 +1,4 @@
+import { buildMarkdown, parseMarkdownPost, listVersions, versionPattern } from './post-store.mjs';
 import { createServer } from 'node:http';
 import { createHash, createHmac, randomBytes, scrypt, timingSafeEqual } from 'node:crypto';
 import { access, copyFile, mkdir, readFile, readdir, rename, rm, utimes, writeFile } from 'node:fs/promises';
@@ -170,63 +171,6 @@ export const createAdminServer = async ({ root = process.cwd(), env = process.en
 		return slug || `post-${blogDate()}-${Date.now().toString(36)}`;
 	};
 
-	const yamlValue = (value) => JSON.stringify(String(value ?? '').trim());
-
-	const buildMarkdown = ({ title, date, description, readTime, category, body }) => `---
-title: ${yamlValue(title)}
-date: ${yamlValue(date)}
-description: ${yamlValue(description)}
-readTime: ${yamlValue(readTime)}
-category: ${yamlValue(category)}
----
-
-${String(body ?? '').trim()}
-`;
-
-	const parseMarkdownPost = (slug, source) => {
-		const match = source.match(/^---\r?\n([\s\S]*?)\r?\n---\r?\n?([\s\S]*)$/);
-		if (!match) {
-			return {
-				slug,
-				title: slug,
-				date: '',
-				description: '',
-				readTime: '',
-				category: '日常',
-				body: source,
-			};
-		}
-
-		const frontmatter = {};
-		match[1].split(/\r?\n/).forEach((line) => {
-			const separator = line.indexOf(':');
-			if (separator === -1) return;
-			const key = line.slice(0, separator).trim();
-			let value = line.slice(separator + 1).trim();
-			if (
-				(value.startsWith('"') && value.endsWith('"')) ||
-				(value.startsWith("'") && value.endsWith("'"))
-			) {
-				try {
-					value = JSON.parse(value);
-				} catch {
-					value = value.slice(1, -1);
-				}
-			}
-			frontmatter[key] = value;
-		});
-
-		return {
-			slug,
-			title: frontmatter.title ?? slug,
-			date: frontmatter.date ?? '',
-			description: frontmatter.description ?? '',
-			readTime: frontmatter.readTime ?? '',
-			category: frontmatter.category === '笔记' ? '笔记' : '日常',
-			body: match[2].trim(),
-		};
-	};
-
 	const pathExists = async (path) => access(path).then(() => true, () => false);
 
 	const createTransactionDir = async (prefix) => {
@@ -244,6 +188,11 @@ ${String(body ?? '').trim()}
 		} finally {
 			await rm(transactionDir, { recursive: true, force: true }).catch(() => undefined);
 		}
+	};
+
+	const archiveVersion = async (slug, source) => {
+		await mkdir(trashPostsDir, { recursive: true });
+		await copyFile(source, resolve(trashPostsDir, `${slug}-${Date.now()}-${randomBytes(4).toString('hex')}.md`));
 	};
 
 	const runBuild = publish ?? createPublisher({ root, distDir });
@@ -486,6 +435,44 @@ ${String(body ?? '').trim()}
 				return;
 			}
 
+			const version = url.pathname.match(/^\/admin-api\/versions(?:\/([^/]+))?$/);
+			if (version && ['GET', 'POST'].includes(req.method)) {
+				if (!requireAuth(req, res)) return;
+				const id = version[1];
+				if (!id && req.method === 'GET') {
+					json(res, 200, { items: await listVersions(trashPostsDir) });
+					return;
+				}
+				const match = versionPattern.exec(id);
+				if (!match) return json(res, 400, { error: '版本编号无效' });
+				const slug = match[1];
+				const file = resolve(trashPostsDir, id);
+				if (req.method === 'GET') {
+					json(res, 200, { post: parseMarkdownPost(slug, await readFile(file, 'utf8')) });
+					return;
+				}
+				const { replace } = await readJson(req, 1024);
+				await withMutationLock(async () => {
+					const target = safePostPath(slug);
+					const source = await readFile(file, 'utf8');
+					const exists = await pathExists(target);
+					if (exists && replace !== true) throw Object.assign(new Error('已有同名文章'), { statusCode: 409 });
+					const previous = exists ? await readFile(target) : null;
+					if (exists) await archiveVersion(slug, target);
+					await mkdir(postsDir, { recursive: true });
+					await atomicWriteFile(target, source);
+					try { await rebuildIfNeeded(); }
+					catch (error) {
+						if (previous) await atomicWriteFile(target, previous);
+						else await rm(target, { force: true });
+						throw error;
+					}
+				});
+				const gitSync = await withMutationLock(() => syncContentAfterMutation(`Restore post: ${slug}`));
+				json(res, 200, { ok: true, slug, gitSync });
+				return;
+			}
+
 			const postMatch = url.pathname.match(/^\/admin-api\/posts\/([^/]+)$/);
 			if (postMatch && req.method === 'GET') {
 				if (!requireAuth(req, res)) return;
@@ -507,14 +494,14 @@ ${String(body ?? '').trim()}
 					return;
 				}
 
-				const markdown = buildMarkdown({
+				const changes = {
 					title: body.title,
 					date,
 					description: body.description,
 					readTime: body.readTime || '3 分钟',
 					category,
 					body: body.body,
-				});
+				};
 
 				const buildOutput = await withMutationLock(async () => {
 					const currentPath = safePostPath(currentSlug);
@@ -522,11 +509,13 @@ ${String(body ?? '').trim()}
 					const transactionDir = await createTransactionDir('post-update');
 					const backupPath = resolve(transactionDir, `${currentSlug}.md`);
 					let succeeded = false;
-					await readFile(currentPath, 'utf8');
+					const previous = await readFile(currentPath, 'utf8');
+					const markdown = buildMarkdown(changes, previous, currentSlug, nextSlug);
 
 					try {
 						if (nextSlug === currentSlug) {
 							await copyFile(currentPath, backupPath);
+							await archiveVersion(currentSlug, backupPath);
 							await atomicWriteFile(currentPath, markdown, 'utf8');
 							try {
 								const output = await rebuildIfNeeded();

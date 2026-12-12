@@ -95,7 +95,7 @@ const insertAtCursor = (text: string) => {
 	const suffix = after && !after.startsWith('\n') ? '\n\n' : '';
 	const insert = `${prefix}${text}${suffix}`;
 	bodyInput.value = `${before}${insert}${after}`;
-	scheduleDraft();
+	bodyInput.dispatchEvent(new Event('input', { bubbles: true }));
 	bodyInput.focus();
 	bodyInput.setSelectionRange(start + insert.length, start + insert.length);
 };
@@ -114,11 +114,22 @@ const setEditing = (slug = '') => {
 	if (deletePostButton) deletePostButton.hidden = !slug;
 };
 
+const reading = document.querySelector<HTMLInputElement>('[name=readTime]');
+const estimate = () => {
+	const plain = (bodyInput?.value ?? '').replace(/!?\[([^\]]*)\]\([^)]*\)/g, '$1');
+	const han = plain.match(/\p{Script=Han}/gu)?.length ?? 0;
+	const words = plain.match(/[a-z0-9]+/gi)?.length ?? 0;
+	return Math.max(1, Math.ceil(han / 350 + words / 220)) + ' 分钟';
+};
+const suggestTime = () => { if (reading) reading.placeholder = estimate() + '（自动）'; };
+bodyInput?.addEventListener('input', suggestTime);
+
 const showEditor = () => {
 	if (postManager) postManager.hidden = true;
 	if (!editorForm) return;
 	editorForm.hidden = false;
 	editorForm.inert = false;
+	suggestTime();
 	baseline = snapshot();
 	try {
 		const raw = sessionStorage.getItem(draftKey());
@@ -165,7 +176,7 @@ const fillEditor = (post: {
 	(editorForm.elements.namedItem('slug') as HTMLInputElement).value = post.slug ?? '';
 	(editorForm.elements.namedItem('category') as HTMLSelectElement).value = post.category ?? '日常';
 	(editorForm.elements.namedItem('date') as HTMLInputElement).value = post.date ?? blogDate();
-	(editorForm.elements.namedItem('readTime') as HTMLInputElement).value = post.readTime ?? '3 分钟';
+	(editorForm.elements.namedItem('readTime') as HTMLInputElement).value = post.readTime ?? '';
 	(editorForm.elements.namedItem('description') as HTMLInputElement).value = post.description ?? '';
 	(editorForm.elements.namedItem('body') as HTMLTextAreaElement).value = post.body ?? '';
 	setEditing(post.slug);
@@ -173,9 +184,18 @@ const fillEditor = (post: {
 	editorForm.scrollIntoView({ block: 'start', behavior: 'smooth' });
 };
 
+const search = document.querySelector<HTMLInputElement>('[data-search-post]');
+const filterPosts = () => {
+	const term = search?.value.trim().toLowerCase() ?? '';
+	postList?.querySelectorAll<HTMLElement>('.post-admin-item').forEach((row) => {
+		row.hidden = !row.textContent?.toLowerCase().includes(term) && !row.dataset.description?.includes(term);
+	});
+};
+search?.addEventListener('input', filterPosts);
 const renderPosts = (posts: Array<{
 	slug: string;
 	title: string;
+	description?: string;
 	date: string;
 	category: string;
 	url: string;
@@ -187,7 +207,7 @@ const renderPosts = (posts: Array<{
 	}
 
 	postList.innerHTML = posts.map((post, index) => `
-		<article class="post-admin-item">
+		<article class="post-admin-item" data-description="${escapeHtml((post.description ?? '').toLowerCase())}">
 			<div>
 				<h3>${escapeHtml(post.title)}</h3>
 				<div class="post-admin-meta">
@@ -203,6 +223,7 @@ const renderPosts = (posts: Array<{
 		</article>
 	`).join('');
 
+	filterPosts();
 	postList.querySelectorAll<HTMLButtonElement>('[data-edit-post]').forEach((button) => {
 		button.addEventListener('click', async () => {
 			const post = posts[Number(button.dataset.editPost)];
@@ -272,6 +293,11 @@ initializeAdminSession({
 	setAuthenticated: setAuthed,
 	onAuthenticated: async (session) => {
 		await Promise.all([loadPosts(), loadMedia()]);
+		if (sync && git) {
+			const status = await api('/admin-api/git/status').catch(() => null);
+			sync.hidden = !status?.enabled;
+			git.textContent = !status ? '同步状态未知' : !status.enabled ? '未启用 Git 同步' : status.configured ? 'Git 同步已配置' : 'Git 配置不完整';
+		}
 		if (session.authDisabled && editorStatus) {
 			editorStatus.textContent = '当前是无密码模式，仅建议在本地或受保护网络中使用。';
 		}
@@ -320,8 +346,7 @@ deletePostButton?.addEventListener('click', async () => {
 	}
 });
 
-imageInput?.addEventListener('change', async () => {
-	const file = imageInput.files?.[0];
+const insertUpload = async (file?: File) => {
 	if (busy || !file || !bodyInput) return;
 	setBusy(true);
 	if (uploadStatus) uploadStatus.textContent = '正在优化图片…';
@@ -340,9 +365,24 @@ imageInput?.addEventListener('change', async () => {
 	} catch (error) {
 		if (uploadStatus) uploadStatus.textContent = error instanceof Error ? error.message : '上传失败';
 	} finally {
-		imageInput.value = '';
+		if (imageInput) imageInput.value = '';
 		setBusy(false);
 	}
+};
+imageInput?.addEventListener('change', () => insertUpload(imageInput.files?.[0]));
+bodyInput?.addEventListener('paste', (event) => {
+	const file = event.clipboardData?.files[0];
+	if (!file?.type.startsWith('image/')) return;
+	event.preventDefault();
+	void insertUpload(file);
+});
+bodyInput?.addEventListener('dragover', (event) => {
+	if (event.dataTransfer?.types.includes('Files')) event.preventDefault();
+});
+bodyInput?.addEventListener('drop', (event) => {
+	if (!event.dataTransfer?.files.length) return;
+	event.preventDefault();
+	void insertUpload(event.dataTransfer.files[0]);
 });
 
 refreshMediaButton?.addEventListener('click', loadMedia);
@@ -361,7 +401,7 @@ editorForm?.addEventListener('submit', async (event) => {
 	try {
 		const result = await api(path, {
 			method,
-			body: submitted,
+			body: JSON.stringify({ ...form, readTime: form.readTime?.trim() || estimate() }),
 		});
 		if (!result.slug) throw new Error('未收到保存确认，请先核对文章列表。');
 		clearDraft();
@@ -387,4 +427,60 @@ editorForm?.addEventListener('submit', async (event) => {
 	} finally {
 		setBusy(false);
 	}
+});
+
+const sync = document.querySelector<HTMLButtonElement>('[data-sync]');
+const git = document.querySelector<HTMLElement>('[data-git]');
+sync?.addEventListener('click', async () => {
+	if (!git) return;
+	sync.disabled = true;
+	git.textContent = '正在同步…';
+	try { git.textContent = gitSyncMessage((await api('/admin-api/git/sync', { method: 'POST' })).gitSync); }
+	catch { git.textContent = '同步失败，请稍后重试'; }
+	finally { sync.disabled = false; }
+});
+
+const historyPanel = document.querySelector<HTMLElement>('[data-history]');
+document.querySelector('[data-versions]')?.addEventListener('click', async () => {
+	if (!historyPanel || !managerStatus) return;
+	historyPanel.hidden = !historyPanel.hidden;
+	if (historyPanel.hidden) return;
+	historyPanel.textContent = '正在读取版本…';
+	try {
+		const { items } = await api('/admin-api/versions');
+		historyPanel.textContent = items.length ? '' : '暂无历史版本';
+		for (const item of items) {
+			const entry = document.createElement('details');
+			const summary = document.createElement('summary');
+			summary.textContent = [item.title, item.slug, new Date(item.timestamp).toLocaleString('zh-CN', { timeZone: 'Asia/Hong_Kong' })].join(' · ');
+			const preview = document.createElement('pre');
+			const restore = document.createElement('button');
+			restore.textContent = '恢复此版本';
+			const path = '/admin-api/versions/' + encodeURIComponent(item.id);
+			entry.addEventListener('toggle', async () => {
+				if (!entry.open) return;
+				try { preview.textContent = (await api(path)).post.body; }
+				catch { preview.textContent = '读取失败'; }
+			});
+			restore.addEventListener('click', async () => {
+				if (!confirm('确认恢复并发布这份文章？')) return;
+				restore.disabled = true;
+				try {
+					const send = (replace: boolean) => api(path, { method: 'POST', body: JSON.stringify({ replace }) });
+					const result = await send(false).catch((error) => {
+						if (error.message !== '已有同名文章') throw error;
+						if (confirm('已有同名文章。保留当前版本后覆盖？')) return send(true);
+					});
+					if (!result) return;
+					managerStatus.textContent = '已恢复。' + gitSyncMessage(result.gitSync);
+					historyPanel.hidden = true;
+					await loadPosts();
+				} catch (error) {
+					managerStatus.textContent = error instanceof Error ? error.message : '恢复失败';
+				} finally { restore.disabled = false; }
+			});
+			entry.append(summary, preview, restore);
+			historyPanel.append(entry);
+		}
+	} catch { historyPanel.textContent = '读取版本列表失败'; }
 });
