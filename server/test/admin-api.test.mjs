@@ -24,10 +24,11 @@ const fixture = async (t, { authenticated = true, media = [] } = {}) => {
 		await fs.mkdir(join(root, 'server/data'), { recursive: true });
 		await fs.writeFile(join(root, 'server/data/media-library.json'), JSON.stringify(media));
 	}
-	const mode = { failBuild: false, failPublish: false, failRecovery: false };
+	const mode = { builds: 0, failBuild: false, failPublish: false, failRecovery: false };
 	const publish = createPublisher({
 		root, distDir, platform: 'linux',
 		build: async (outDir) => {
+			mode.builds++;
 			if (mode.failBuild) throw new Error('injected build failure');
 			await fs.mkdir(outDir, { recursive: true });
 			await fs.writeFile(join(outDir, 'index.html'), (await fs.readdir(postsDir)).filter((name) => name.endsWith('.md')).sort().join(','));
@@ -174,4 +175,28 @@ test('versions preserve YAML, reject collisions and roll back failed restores', 
 	await request('/posts/first', 'DELETE');
 	assert.equal((await request(path, 'POST', {})).status, 200);
 	assert.equal((await request('/posts/first')).data.post.body, 'Old');
+});
+
+test('photo batches publish once, preserve pending work on failure and allow recovery', async (t) => {
+	const media = ['a', 'b'].map((id) => ({
+		id, collection: 'photos', key: id, filename: id, url: 'https://img.example/' + id, photo: { pending: true },
+	}));
+	const { request, mode } = await fixture(t, { media });
+	const change = (action, ids, fields) => request('/photos', 'POST', { action, ids, ...fields });
+	const get = async () => (await request('/media?collection=photos')).data.items;
+	mode.failBuild = true;
+	assert.equal((await change('publish', ['a', 'b'])).status, 500);
+	assert.ok((await get()).every((item) => item.photo.pending));
+	mode.failBuild = false;
+	assert.equal((await change('publish', ['a', 'b'])).data.changed, 2);
+	assert.equal((await change('publish', ['a'])).data.changed, 0);
+	assert.equal(mode.builds, 2);
+	assert.equal((await change('edit', ['a'], { takenOn: '2026-02-30' })).status, 400);
+	await change('edit', ['a'], { title: 'Example', takenOn: '2025-12-01' });
+	await change('remove', ['a']);
+	assert.equal((await get()).find((item) => item.id === 'a').photo.removed, true);
+	await change('restore', ['a']);
+	const restored = (await get()).find((item) => item.id === 'a');
+	assert.equal(restored.photo.title, 'Example');
+	assert.equal(restored.photo.removed, false);
 });

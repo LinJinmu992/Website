@@ -425,6 +425,17 @@ export const createAdminServer = async ({ root = process.cwd(), env = process.en
 				const collection = url.searchParams.get('collection');
 				const items = (await readMediaLibrary())
 					.filter((item) => !collection || normalizeMediaCollection(item.collection) === normalizeMediaCollection(collection));
+				if (collection === 'photos' && items.length) {
+					const files = (await readdir(postsDir)).filter((file) => file.endsWith('.md'));
+					const refs = new Map();
+					for (const file of files) {
+						const body = await readFile(resolve(postsDir, file), 'utf8');
+						for (const url of new Set(body.match(/https?:\/\/[^\s"'<>\])]+/g) ?? [])) {
+							refs.set(url, (refs.get(url) ?? 0) + 1);
+						}
+					}
+					for (const item of items) item.references = (refs.get(item.url) ?? 0) + (refs.get(item.thumbnailUrl) ?? 0);
+				}
 				json(res, 200, { ok: true, items });
 				return;
 			}
@@ -639,6 +650,37 @@ export const createAdminServer = async ({ root = process.cwd(), env = process.en
 				return;
 			}
 
+			if (req.method === 'POST' && url.pathname === '/admin-api/photos') {
+				if (!requireAuth(req, res)) return;
+				const { ids, action, title, description, takenOn } = await readJson(req, 128 * 1024);
+				if (!Array.isArray(ids) || !ids.length || !['publish', 'remove', 'restore', 'edit'].includes(action)
+					|| (action !== 'publish' && ids.length !== 1)
+					|| (takenOn && (!/^\d{4}-\d{2}-\d{2}$/.test(takenOn) || !Number.isFinite(Date.parse(takenOn)) || new Date(takenOn).toISOString().slice(0, 10) !== takenOn))) {
+					return json(res, 400, { error: '请检查照片和拍摄日期' });
+				}
+				const changed = await withMutationLock(async () => {
+					const wanted = new Set(ids);
+					const photos = mediaStore.list('photos').filter((item) => wanted.has(item.id));
+					if (photos.length !== wanted.size) throw Object.assign(new Error('照片不存在'), { statusCode: 404 });
+					const previous = photos.filter(({ photo }) => action !== 'publish' || photo.pending);
+					if (!previous.length) return 0;
+					const next = previous.map(({ id, photo }) => {
+						if (action === 'edit') return { id, photo: { ...photo, title: String(title ?? '').trim().slice(0, 120),
+							description: String(description ?? '').trim().slice(0, 1000), takenOn: takenOn || '' } };
+						return { id, photo: { ...photo, pending: false, removed: action === 'remove' } };
+					});
+					mediaStore.updatePhotos(next);
+					try { await rebuildIfNeeded(); }
+					catch (error) {
+						mediaStore.updatePhotos(previous);
+						throw error;
+					}
+					return next.length;
+				});
+				json(res, 200, { ok: true, changed, built: autoBuild && !!changed });
+				return;
+			}
+
 			if (req.method === 'POST' && url.pathname === '/admin-api/upload') {
 				if (!requireAuth(req, res)) return;
 				const requestContentType = String(req.headers['content-type'] ?? '').split(';')[0].trim().toLowerCase();
@@ -660,6 +702,7 @@ export const createAdminServer = async ({ root = process.cwd(), env = process.en
 
 				const hash = sha256(buffer);
 				const collection = normalizeMediaCollection(body.collection);
+				const pending = collection === 'photos' && req.headers['x-photo-batch'] === '1';
 				// Wait for any pending photo build to commit or roll back before reusing its row.
 				const findExisting = () => mediaStore.findReusable(hash, collection, IMAGE_PIPELINE_VERSION);
 				const cached = await withMutationLock(findExisting);
@@ -694,6 +737,7 @@ export const createAdminServer = async ({ root = process.cwd(), env = process.en
 						const item = {
 							id: randomBytes(8).toString('hex'),
 							pipelineVersion: IMAGE_PIPELINE_VERSION,
+							photo: pending ? { pending: true } : {},
 							collection,
 							filename: body.filename,
 							contentType: optimized.full.contentType,
@@ -713,7 +757,7 @@ export const createAdminServer = async ({ root = process.cwd(), env = process.en
 						const replacedItems = mediaStore.upsert(item);
 
 						try {
-							const buildOutput = collection === 'photos' ? await rebuildIfNeeded() : '';
+							const buildOutput = collection === 'photos' && !pending ? await rebuildIfNeeded() : '';
 							return { reused: false, item, buildOutput };
 						} catch (error) {
 							mediaStore.rollbackUpsert(item.id, replacedItems);
@@ -731,7 +775,7 @@ export const createAdminServer = async ({ root = process.cwd(), env = process.en
 					reused: result.reused,
 					item: result.item,
 					url: result.item.url,
-					built: !result.reused && collection === 'photos' && autoBuild,
+					built: !result.reused && collection === 'photos' && !pending && autoBuild,
 					buildOutput: result.buildOutput,
 				});
 				return;

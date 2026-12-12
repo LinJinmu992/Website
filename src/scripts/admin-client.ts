@@ -66,6 +66,7 @@ export const uploadImage = async (
 		request.setRequestHeader('content-type', prepared.type || 'application/octet-stream');
 		request.setRequestHeader('x-upload-filename', encodeURIComponent(prepared.name));
 		request.setRequestHeader('x-upload-collection', collection);
+		if (collection === 'photos') request.setRequestHeader('x-photo-batch', '1');
 		request.upload.addEventListener('progress', (event) => {
 			if (event.lengthComputable) onProgress?.(Math.round(event.loaded / event.total * 100));
 		});

@@ -24,6 +24,8 @@ const timelinePhotos = photos.map((photo) => {
 
 	return {
 		...photo,
+		label: photo.photo?.title || photo.filename,
+		date: photo.photo?.takenOn || photo.createdAt,
 		displayUrl: useThumbnail ? photo.thumbnailUrl : photo.url,
 		displayWidth: useThumbnail ? photo.thumbnailWidth : photo.width,
 		displayHeight: useThumbnail ? photo.thumbnailHeight : photo.height,
@@ -52,8 +54,8 @@ import '../styles/photos.css';
 						class:list={['timeline-item', index % 2 === 0 ? 'is-left' : 'is-right']}
 					>
 						<span class="timeline-dot" aria-hidden="true"></span>
-						<time class="timeline-date" datetime={photo.createdAt}>
-							{photo.createdAt ? formatDate(photo.createdAt) : '未记录日期'}
+						<time class="timeline-date" datetime={photo.date}>
+							{photo.date ? formatDate(photo.date) : '未记录日期'}
 						</time>
 						<figure class="photo-card">
 							<a
@@ -61,19 +63,20 @@ import '../styles/photos.css';
 								style={`--photo-ratio: ${photo.cardRatio}`}
 								data-photo-open
 								data-photo-url={photo.url}
-								data-photo-name={photo.filename}
-								aria-label={`查看 ${photo.filename}`}
+								data-photo-name={photo.label}
+								aria-label={`查看 ${photo.label}`}
 							>
 								<img
 									src={photo.displayUrl}
-									alt={photo.filename.replace(/\.[^.]+$/, '')}
+									alt={photo.photo?.description || photo.label.replace(/\.[^.]+$/, '')}
 									width={photo.displayWidth}
 									height={photo.displayHeight}
 									loading="lazy"
 									decoding="async"
 								/>
 							</a>
-							<figcaption>{photo.filename}</figcaption>
+							<figcaption>{photo.label}</figcaption>
+							{photo.photo?.description && <p class="caption">{photo.photo.description}</p>}
 						</figure>
 					</article>
 				))}
@@ -96,3 +99,5 @@ import '../styles/photos.css';
 
 	<script src="../scripts/photos.ts"></script>
 </Layout>
+
+<style>.caption { font-size: 13px; color: var(--muted); overflow-wrap: anywhere; }</style>
