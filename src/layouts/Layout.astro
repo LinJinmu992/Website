@@ -1,5 +1,4 @@
 ---
-import '@fontsource-variable/noto-sans-sc/wght.css';
 import '@fontsource-variable/noto-serif-sc/wght.css';
 
 interface Props {
@@ -13,6 +12,8 @@ const {
 } = Astro.props;
 
 const pathname = Astro.url.pathname;
+const privatePage = pathname.startsWith('/admin') || pathname.startsWith('/404');
+const canonical = Astro.site && !privatePage ? new URL(pathname.replace(/\/?$/, '/'), Astro.site) : null;
 const normalizedPathname = pathname === '/' ? '/' : pathname.replace(/\/+$/, '');
 const nav = [
 	{ href: '/', label: '首页' },
@@ -33,6 +34,16 @@ const nav = [
 		<link rel="icon" href="/favicon.svg" />
 		<meta name="generator" content={Astro.generator} />
 		<title>{title}</title>
+		{privatePage && <meta name="robots" content="noindex,nofollow" />}
+		{canonical && <>
+			<link rel="canonical" href={canonical} />
+			<link rel="alternate" type="application/rss+xml" title="林衿慕" href="/rss.xml" />
+			<meta property="og:url" content={canonical.href} />
+			<meta property="og:type" content={pathname.startsWith('/posts/') ? 'article' : 'website'} />
+			<meta property="og:title" content={title} />
+			<meta property="og:description" content={description} />
+			<meta property="og:locale" content="zh_CN" />
+		</>}
 		<script is:inline>
 			const saved = localStorage.getItem('theme');
 			const dark = saved === 'dark' || (!saved && matchMedia('(prefers-color-scheme: dark)').matches);
@@ -96,6 +107,7 @@ const nav = [
 
 			<footer>
 				<p>© {new Date().getFullYear()} 林衿慕</p>
+				{Astro.site && <a href="/rss.xml">RSS</a>}
 				<p class="footer-note">慢一点，也没关系。</p>
 			</footer>
 		</div>
@@ -138,7 +150,7 @@ const nav = [
 		--faint: #aaa79e;
 		--line: #dedcd4;
 		--accent: #b65039;
-		--font-sans: "Noto Sans SC Variable", "Noto Sans SC", sans-serif;
+		--font-sans: system-ui, "PingFang SC", "Microsoft YaHei", sans-serif;
 		--font-serif: "Noto Serif SC Variable", "Noto Serif SC", serif;
 		color-scheme: light;
 	}

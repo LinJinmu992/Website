@@ -37,7 +37,7 @@ const archiveYears = Object.entries(postsByYear)
 				<h2>{year}</h2>
 				<ul class="archive-list is-entering">
 					{yearPosts.map(({ post, revealIndex: index }) => (
-						<li data-slug={post.slug} style={`--item-delay: ${0.32 + index * 0.055}s`}>
+						<li data-slug={post.slug} style={`--item-delay: ${0.32 + Math.min(index, 8) * 0.055}s`}>
 							<time datetime={post.date}>{post.date.slice(5).replace('-', ' / ')}</time>
 							<a href={`/posts/${post.slug}`} data-archive-link>{post.title}</a>
 						</li>
@@ -111,7 +111,7 @@ const archiveYears = Object.entries(postsByYear)
 
 			try {
 				const state = JSON.parse(raw) as { slug?: string; scrollY?: number };
-				document.querySelector('.archive-list')?.classList.remove('is-entering');
+				document.querySelectorAll('.archive-list').forEach((list) => list.classList.remove('is-entering'));
 				window.requestAnimationFrame(() => {
 					if (typeof state.scrollY === 'number') {
 						window.scrollTo({ top: state.scrollY, behavior: 'instant' as ScrollBehavior });
@@ -132,7 +132,7 @@ const archiveYears = Object.entries(postsByYear)
 		};
 
 		window.setTimeout(() => {
-			document.querySelector('.archive-list')?.classList.remove('is-entering');
+			document.querySelectorAll('.archive-list').forEach((list) => list.classList.remove('is-entering'));
 		}, 1400);
 
 		restoreArchive();

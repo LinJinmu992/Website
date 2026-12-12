@@ -3,17 +3,28 @@ import Layout from '../../layouts/Layout.astro';
 import { posts } from '../../data/posts';
 
 export function getStaticPaths() {
-	return posts.map((post) => ({ params: { slug: post.slug } }));
+	const paths = new Map(posts.map(({ slug }) => [slug, slug]));
+	for (const post of posts) {
+		for (const alias of post.previousSlugs) {
+			if (/^[a-z0-9-]+$/.test(alias) && !paths.has(alias)) paths.set(alias, post.slug);
+		}
+	}
+	return Array.from(paths, ([slug, target]) => ({ params: { slug }, props: { target } }));
 }
 
+if (Astro.props.target !== Astro.params.slug) return Astro.redirect('/posts/' + Astro.props.target + '/', 301);
 const post = posts.find((item) => item.slug === Astro.params.slug);
 if (!post) {
 	return Astro.redirect('/articles');
 }
 const Content = post.Content;
+const index = posts.indexOf(post);
+const older = posts[index + 1];
+const newer = posts[index - 1];
 ---
 
 <Layout title={`${post.title} · 林衿慕`} description={post.description}>
+	<progress aria-label="阅读进度" value="0" max="1"></progress>
 	<article class="post">
 		<header>
 			<a class="back" href="/articles" data-return-link>← 返回文章</a>
@@ -24,8 +35,16 @@ const Content = post.Content;
 				<span>{post.readTime}阅读</span>
 			</div>
 		</header>
+		{post.headings.length >= 3 && <details>
+			<summary>文章目录</summary>
+			{post.headings.map((h) => <a class:list={{nested: h.depth === 3}} href={'#' + h.slug}>{h.text}</a>)}
+		</details>}
 		<div class="prose">
 			<Content />
+		</div>
+		<div class="neighbors">
+			{older && <a href={'/posts/' + older.slug + '/'}>上一篇 · {older.title}</a>}
+			{newer && <a href={'/posts/' + newer.slug + '/'}>下一篇 · {newer.title}</a>}
 		</div>
 		<footer class="post-end">
 			<span>完</span>
@@ -34,6 +53,13 @@ const Content = post.Content;
 	</article>
 
 	<script>
+		const progress = document.querySelector('progress')!;
+		const update = () => {
+			progress.value = window.scrollY / Math.max(1, document.documentElement.scrollHeight - innerHeight);
+		};
+		window.addEventListener('scroll', update, { passive: true });
+		window.addEventListener('resize', update);
+		update();
 		const returnLinks = document.querySelectorAll<HTMLAnchorElement>('[data-return-link]');
 		const sourcePaths = ['/articles', '/archive'];
 		const normalizePath = (path: string) => path.replace(/\/$/, '') || '/';
@@ -59,6 +85,13 @@ const Content = post.Content;
 </Layout>
 
 <style>
+	progress { position: fixed; z-index: 5; inset: 0 0 auto; width: 100%; height: 3px; border: none; accent-color: var(--accent); }
+	details, .neighbors { padding: 20px 0; font-size: 14px; color: var(--muted); border-bottom: 1px solid var(--line); }
+	details a { display: block; padding-top: 10px; }
+	details .nested { padding-left: 20px; }
+	summary { cursor: pointer; }
+	.neighbors { display: flex; gap: 20px; flex-wrap: wrap; justify-content: space-between; }
+	.neighbors a:hover, details a:hover { color: var(--accent); }
 	.post { padding-top: 34px; }
 	.post header { padding: 24px 0 54px; border-bottom: 1px solid var(--line); }
 	.back { color: var(--muted); font-size: 12px; }

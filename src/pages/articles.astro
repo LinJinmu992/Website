@@ -2,10 +2,7 @@
 import Layout from '../layouts/Layout.astro';
 import { posts } from '../data/posts';
 
-const categories = ['日常', '笔记'] as const;
-const articlePosts = categories
-	.flatMap((category) => posts.filter((post) => post.category === category).slice(0, 10))
-	.sort((a, b) => b.date.localeCompare(a.date));
+const articlePosts = posts;
 ---
 
 <Layout title="文章 · 林衿慕">
@@ -39,12 +36,14 @@ const articlePosts = categories
 			</div>
 		</div>
 
+		<input type="search" placeholder="搜索标题或摘要" aria-label="搜索标题或摘要" data-search />
+		<p role="status" data-count></p>
 		<div class="article-grid is-entering" aria-live="polite">
 			{articlePosts.map((post, index) => (
 				<article
 					data-category={post.category}
 					data-slug={post.slug}
-					style={`--card-delay: ${0.36 + index * 0.06}s`}
+					style={`--card-delay: ${0.36 + Math.min(index, 9) * 0.06}s`}
 				>
 					<div class="card-meta">
 						<span>{post.category}</span>
@@ -56,6 +55,7 @@ const articlePosts = categories
 				</article>
 			))}
 		</div>
+		<button hidden data-more>加载更多</button>
 		<a class="archive-link" href="/archive">更多文章，请前往归档查看 →</a>
 	</section>
 
@@ -109,7 +109,15 @@ const articlePosts = categories
 			}, cleanupDelay);
 		};
 
+		const search = document.querySelector<HTMLInputElement>('[data-search]')!;
+		const more = document.querySelector<HTMLButtonElement>('[data-more]')!;
+		const count = document.querySelector<HTMLElement>('[data-count]')!;
+		let limit = 12;
+		let activeFilter = '全部';
 		const applyFilter = (filter = '全部', animate = true) => {
+			activeFilter = filter;
+			let matches = 0;
+			const query = search.value.trim().toLowerCase();
 			grid?.classList.remove('is-entering');
 
 			buttons.forEach((item) => {
@@ -117,7 +125,8 @@ const articlePosts = categories
 			});
 
 			cards.forEach((card) => {
-				const visible = filter === '全部' || card.dataset.category === filter;
+				const match = (filter === '全部' || card.dataset.category === filter) && (card.textContent ?? '').toLowerCase().includes(query);
+				const visible = match && ++matches <= limit;
 				card.hidden = !visible;
 				if (visible) {
 					card.classList.remove('filter-enter');
@@ -132,10 +141,16 @@ const articlePosts = categories
 					}
 				}
 			});
+			more.hidden = matches <= limit;
+			count.textContent = matches ? `共 ${matches} 篇` : '没有匹配的文章';
 		};
+		search.addEventListener('input', () => { limit = 12; applyFilter(activeFilter, false); });
+		more.addEventListener('click', () => { limit += 12; applyFilter(activeFilter, false); });
+		applyFilter('全部', false);
 
 		buttons.forEach((button) => {
 			button.addEventListener('click', () => {
+				limit = 12;
 				applyFilter(button.dataset.filter);
 			});
 		});
@@ -148,7 +163,7 @@ const articlePosts = categories
 					stateKey,
 					JSON.stringify({
 						filter: active?.dataset.filter ?? '全部',
-						slug: card?.dataset.slug,
+						slug: card?.dataset.slug, query: search.value, limit,
 						scrollY: window.scrollY,
 					}),
 				);
@@ -161,7 +176,9 @@ const articlePosts = categories
 			sessionStorage.removeItem(stateKey);
 
 			try {
-				const state = JSON.parse(raw) as { filter?: string; slug?: string; scrollY?: number };
+				const state = JSON.parse(raw) as { query?: string; limit?: number; filter?: string; slug?: string; scrollY?: number };
+				search.value = state.query ?? '';
+				limit = state.limit ?? 12;
 				applyFilter(state.filter ?? '全部', false);
 
 				window.requestAnimationFrame(() => {
@@ -189,6 +206,10 @@ const articlePosts = categories
 </Layout>
 
 <style>
+	[data-search], [data-more] { padding: 12px 16px; background: var(--bg); color: var(--text); border: 1px solid var(--line); border-radius: 8px; font: inherit; }
+	[data-search] { width: 100%; }
+	[data-count] { font-size: 12px; color: var(--muted); margin: 12px 0 22px; }
+	[data-more]:not([hidden]) { display: block; margin: 24px auto; cursor: pointer; }
 	.articles { padding-top: 58px; }
 	.articles-head {
 		display: flex;
