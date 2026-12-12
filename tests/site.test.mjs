@@ -88,6 +88,10 @@ test('built pages expose valid feeds, search, preview and a single mobile batch 
 	await page.fill('[data-search]', 'unlikely-search-test-926343');
 	assert.equal(await page.locator('.article-grid article:visible').count(), 0);
 	await page.goto(origin + '/admin/');
+	if (process.env.ADMIN_AUTH_MODE === 'cloudflare') {
+		assert.equal(await page.locator('input[type=password]').count(), 0);
+		await page.getByText('退出 Access').waitFor();
+	}
 	await page.click('[data-new-post]');
 	await page.fill('[name=body]', '## Preview\n\n<img src=x onerror=alert(1)>');
 	await page.click('[data-preview] summary');

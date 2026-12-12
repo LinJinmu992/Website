@@ -3,6 +3,7 @@ import { createServer } from 'node:http';
 import { randomBytes } from 'node:crypto';
 import { access, copyFile, mkdir, readFile, readdir, rename, rm, utimes, writeFile } from 'node:fs/promises';
 import { dirname, resolve } from 'node:path';
+import { createAccessVerifier } from './access.mjs';
 import { createAuth } from './auth.mjs';
 import { createR2Client } from './r2-client.mjs';
 
@@ -13,7 +14,7 @@ import { MediaStore } from './media-store.mjs';
 import { createPublisher } from './publisher.mjs';
 import { blogDate } from '../src/scripts/blog-date.mjs';
 
-export const createAdminServer = async ({ root = process.cwd(), env = process.env, publish } = {}) => {
+export const createAdminServer = async ({ root = process.cwd(), env = process.env, publish, accessKeys } = {}) => {
 	const postsDir = resolve(root, 'src/content/posts');
 	const postsDataFile = resolve(root, 'src/data/posts.ts');
 	const photosDataFile = resolve(root, 'src/data/photos.ts');
@@ -27,7 +28,11 @@ export const createAdminServer = async ({ root = process.cwd(), env = process.en
 	const passwordHash = env.ADMIN_PASSWORD_HASH;
 	const sessionSecret = env.SESSION_SECRET;
 	const autoBuild = env.BLOG_AUTO_BUILD !== 'false';
-	const authDisabled = env.ADMIN_AUTH_DISABLED === 'true';
+	const mode = env.ADMIN_AUTH_MODE ?? 'password';
+	if (!['cloudflare', 'password'].includes(mode)) throw new Error('Invalid ADMIN_AUTH_MODE');
+	const verifyAccess = mode === 'cloudflare' ? createAccessVerifier(env, accessKeys) : null;
+	const authDisabled = !verifyAccess && env.ADMIN_AUTH_DISABLED === 'true';
+	const siteOrigin = new URL(env.BLOG_SITE_URL || 'https://blog.linjinmu.com').origin;
 	const uploadBodyLimit = Math.ceil(MAX_IMAGE_BYTES * 4 / 3) + 1024 * 1024;
 	const mediaStore = await MediaStore.open({
 		dbPath: mediaDatabaseFile,
@@ -199,29 +204,36 @@ export const createAdminServer = async ({ root = process.cwd(), env = process.en
 
 	const { sha256, createR2Key, uploadToR2, deleteFromR2 } = createR2Client(env, slugify, normalizeMediaCollection);
 
-	const requireAuth = (req, res) => {
-		if (isAllowed(req)) return true;
-		json(res, 401, { ok: false, error: 'Unauthorized' });
-		return false;
-	};
-
 	const server = createServer(async (req, res) => {
 		try {
 			const url = new URL(req.url, `http://${req.headers.host}`);
 
-			if (req.method === 'GET' && url.pathname === '/admin-api/me') {
-				json(res, 200, { ok: true, authenticated: isAllowed(req), authDisabled, username });
+			res.setHeader('Cache-Control', 'private, no-store');
+			const me = req.method === 'GET' && url.pathname === '/admin-api/me';
+			const login = req.method === 'POST' && url.pathname === '/admin-api/login';
+			const logout = req.method === 'POST' && url.pathname === '/admin-api/logout';
+			if (verifyAccess) {
+				if (!await verifyAccess(req.headers['cf-access-jwt-assertion'])) {
+					return json(res, 401, { error: 'Cloudflare Access 验证失败，请刷新页面重新验证。' });
+				}
+				if (login || logout) return json(res, 404, { error: '请使用 Cloudflare Access' });
+				if (req.method !== 'GET' && req.headers.origin !== siteOrigin) {
+					return json(res, 403, { error: '请求来源无效' });
+				}
+			} else if (!me && !login && !logout && !isAllowed(req)) {
+				return json(res, 401, { ok: false, error: 'Unauthorized' });
+			}
+			if (me) {
+				json(res, 200, { ok: true, authenticated: Boolean(verifyAccess) || isAllowed(req), authDisabled, mode });
 				return;
 			}
 
 			if (req.method === 'GET' && url.pathname === '/admin-api/git/status') {
-				if (!requireAuth(req, res)) return;
 				json(res, 200, { ok: true, ...contentGit.publicStatus() });
 				return;
 			}
 
 			if (req.method === 'POST' && url.pathname === '/admin-api/git/test') {
-				if (!requireAuth(req, res)) return;
 				const config = await contentGit.testConnection();
 				json(res, 200, {
 					ok: true,
@@ -233,13 +245,12 @@ export const createAdminServer = async ({ root = process.cwd(), env = process.en
 			}
 
 			if (req.method === 'POST' && url.pathname === '/admin-api/git/sync') {
-				if (!requireAuth(req, res)) return;
 				const gitSync = await withMutationLock(() => contentGit.pushSnapshot('Manual blog content sync'));
 				json(res, 200, { ok: true, gitSync });
 				return;
 			}
 
-			if (req.method === 'POST' && url.pathname === '/admin-api/login') {
+			if (login) {
 				if (authDisabled) {
 					json(res, 200, { ok: true, authDisabled });
 					return;
@@ -258,7 +269,7 @@ export const createAdminServer = async ({ root = process.cwd(), env = process.en
 				return;
 			}
 
-			if (req.method === 'POST' && url.pathname === '/admin-api/logout') {
+			if (logout) {
 				json(res, 200, { ok: true }, {
 					'set-cookie': 'blog_admin=; HttpOnly; Path=/; Max-Age=0; SameSite=Lax',
 				});
@@ -266,7 +277,6 @@ export const createAdminServer = async ({ root = process.cwd(), env = process.en
 			}
 
 			if (req.method === 'GET' && url.pathname === '/admin-api/media') {
-				if (!requireAuth(req, res)) return;
 				const collection = url.searchParams.get('collection');
 				const items = (await readMediaLibrary())
 					.filter((item) => !collection || normalizeMediaCollection(item.collection) === normalizeMediaCollection(collection));
@@ -286,14 +296,12 @@ export const createAdminServer = async ({ root = process.cwd(), env = process.en
 			}
 
 			if (req.method === 'GET' && url.pathname === '/admin-api/posts') {
-				if (!requireAuth(req, res)) return;
 				json(res, 200, { ok: true, posts: await listPosts() });
 				return;
 			}
 
 			const version = url.pathname.match(/^\/admin-api\/versions(?:\/([^/]+))?$/);
 			if (version && ['GET', 'POST'].includes(req.method)) {
-				if (!requireAuth(req, res)) return;
 				const id = version[1];
 				if (!id && req.method === 'GET') {
 					json(res, 200, { items: await listVersions(trashPostsDir) });
@@ -331,14 +339,12 @@ export const createAdminServer = async ({ root = process.cwd(), env = process.en
 
 			const postMatch = url.pathname.match(/^\/admin-api\/posts\/([^/]+)$/);
 			if (postMatch && req.method === 'GET') {
-				if (!requireAuth(req, res)) return;
 				const slug = decodeURIComponent(postMatch[1]);
 				json(res, 200, { ok: true, post: await readPost(slug) });
 				return;
 			}
 
 			if (postMatch && req.method === 'PUT') {
-				if (!requireAuth(req, res)) return;
 				const currentSlug = slugify(decodeURIComponent(postMatch[1]));
 				const body = await readJson(req, 2 * 1024 * 1024);
 				const nextSlug = slugify(body.slug || body.title || currentSlug);
@@ -419,7 +425,6 @@ export const createAdminServer = async ({ root = process.cwd(), env = process.en
 			}
 
 			if (postMatch && req.method === 'DELETE') {
-				if (!requireAuth(req, res)) return;
 				const slug = slugify(decodeURIComponent(postMatch[1]));
 				const buildOutput = await withMutationLock(async () => {
 					const source = safePostPath(slug);
@@ -446,7 +451,6 @@ export const createAdminServer = async ({ root = process.cwd(), env = process.en
 			}
 
 			if (req.method === 'POST' && url.pathname === '/admin-api/posts') {
-				if (!requireAuth(req, res)) return;
 				const body = await readJson(req, 2 * 1024 * 1024);
 				const category = body.category === '笔记' ? '笔记' : '日常';
 				const date = body.date || blogDate();
@@ -496,7 +500,6 @@ export const createAdminServer = async ({ root = process.cwd(), env = process.en
 			}
 
 			if (req.method === 'POST' && url.pathname === '/admin-api/photos') {
-				if (!requireAuth(req, res)) return;
 				const { ids, action, title, description, takenOn } = await readJson(req, 128 * 1024);
 				if (!Array.isArray(ids) || !ids.length || !['publish', 'remove', 'restore', 'edit'].includes(action)
 					|| (action !== 'publish' && ids.length !== 1)
@@ -527,7 +530,6 @@ export const createAdminServer = async ({ root = process.cwd(), env = process.en
 			}
 
 			if (req.method === 'POST' && url.pathname === '/admin-api/upload') {
-				if (!requireAuth(req, res)) return;
 				const requestContentType = String(req.headers['content-type'] ?? '').split(';')[0].trim().toLowerCase();
 				const isLegacyJsonUpload = requestContentType === 'application/json';
 				const body = isLegacyJsonUpload

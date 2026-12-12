@@ -11,6 +11,7 @@ interface Props {
 	sectionLabel: string;
 }
 
+const accessOnly = process.env.ADMIN_AUTH_MODE === 'cloudflare';
 const { pageTitle, eyebrow, heading, description, sectionHref, sectionLabel } = Astro.props;
 ---
 
@@ -28,7 +29,8 @@ const { pageTitle, eyebrow, heading, description, sectionHref, sectionLabel } = 
 			</div>
 		</div>
 
-		<form class="login-card" data-login>
+		{accessOnly ? <p class="status" role="status" data-login-status>正在验证 Cloudflare Access…</p> : (
+		<form class="login-card" data-login hidden>
 			<label>
 				<span>用户名</span>
 				<input name="username" autocomplete="username" required />
@@ -40,6 +42,7 @@ const { pageTitle, eyebrow, heading, description, sectionHref, sectionLabel } = 
 			<button type="submit">登录</button>
 			<p class="status" data-login-status></p>
 		</form>
+		)}
 
 		<slot />
 	</section>

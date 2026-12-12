@@ -41,7 +41,9 @@ BLOG_ROOT=/path/to/your/blog
 openssl rand -base64 48
 ```
 
-默认启用密码登录。必须配置用户名、密码哈希和 Session Secret；生产 Compose 强制保持：
+本地默认使用博客密码。生产站点在 `../secrets/access.env` 设置 `ADMIN_AUTH_MODE=cloudflare`、`CF_ACCESS_ISSUER`（团队 HTTPS 地址，不带尾斜杠）、`CF_ACCESS_AUD`（应用 AUD）和 `CF_ACCESS_EMAIL`（唯一管理员邮箱）。应用构建与运行时须使用同一配置。修改后重新构建并重建服务。此模式只接受签名有效的 Access 应用令牌，不接受博客密码或旧会话。退出按钮会注销 Access 会话。
+
+生产 Compose 保持以下设置，禁止直接放行匿名请求。
 
 ```bash
 ADMIN_AUTH_DISABLED=false
