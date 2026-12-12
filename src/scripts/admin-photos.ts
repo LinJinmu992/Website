@@ -1,3 +1,4 @@
+import { blogTimeZone } from './blog-date.mjs';
 import { adminApi as api, escapeHtml, initializeAdminSession, uploadImage, validateImageFile } from './admin-client';
 
 const loginForm = document.querySelector<HTMLFormElement>('[data-login]');
@@ -31,7 +32,7 @@ const renderPhotos = (items: Array<{
 		const filename = escapeHtml(item.filename || '未命名照片');
 		const url = escapeHtml(item.url);
 		const previewUrl = escapeHtml(item.thumbnailUrl || item.url);
-		const date = item.createdAt ? new Date(item.createdAt).toLocaleDateString('zh-CN') : '';
+		const date = item.createdAt ? new Date(item.createdAt).toLocaleDateString('zh-CN', { timeZone: blogTimeZone }) : '';
 		return `<a class="photo-item" href="${url}" target="_blank" rel="noreferrer">
 			<img src="${previewUrl}" alt="${filename}" loading="lazy" decoding="async" />
 			<span>${filename}</span>

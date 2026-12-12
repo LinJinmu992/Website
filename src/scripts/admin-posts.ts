@@ -1,3 +1,4 @@
+import { blogDate } from './blog-date.mjs';
 import { adminApi as api, escapeHtml, initializeAdminSession, uploadImage, validateImageFile } from './admin-client';
 
 const loginForm = document.querySelector<HTMLFormElement>('[data-login]');
@@ -20,7 +21,62 @@ const refreshMediaButton = document.querySelector<HTMLButtonElement>('[data-refr
 const bodyInput = document.querySelector<HTMLTextAreaElement>('textarea[name="body"]');
 const dateInput = document.querySelector<HTMLInputElement>('input[name="date"]');
 
-if (dateInput) dateInput.value = new Date().toISOString().slice(0, 10);
+let busy = false;
+let loadVersion = 0;
+let baseline = '';
+let draftTimer: number | undefined;
+const snapshot = () => editorForm ? JSON.stringify(Object.fromEntries(new FormData(editorForm))) : '';
+const draftKey = () => 'linjinmu:draft:' + (editorForm?.querySelector<HTMLInputElement>('[name=originalSlug]')?.value || '');
+const isDirty = () => editorForm && !editorForm.hidden && snapshot() !== baseline;
+
+const clearDraft = () => {
+	window.clearTimeout(draftTimer);
+	try { sessionStorage.removeItem(draftKey()); } catch { /* Storage may be disabled. */ }
+};
+
+const saveDraft = () => {
+	if (!isDirty()) return clearDraft();
+	try {
+		sessionStorage.setItem(draftKey(), snapshot());
+	} catch {
+		if (editorStatus) editorStatus.textContent = '浏览器无法暂存草稿，请在离开前保存。';
+	}
+};
+
+const scheduleDraft = () => {
+	window.clearTimeout(draftTimer);
+	draftTimer = window.setTimeout(saveDraft, 350);
+};
+
+const setBusy = (value: boolean) => {
+	busy = value;
+	for (const control of [submitPostButton, cancelEditButton, deletePostButton, imageInput, logoutButton]) {
+		if (control) control.disabled = value;
+	}
+};
+
+editorForm?.addEventListener('input', scheduleDraft);
+window.addEventListener('pagehide', () => {
+	if (editorForm && !editorForm.hidden) saveDraft();
+});
+window.addEventListener('beforeunload', (event) => {
+	if (!isDirty() && !busy) return;
+	saveDraft();
+	event.preventDefault();
+	event.returnValue = true;
+});
+logoutButton?.addEventListener('click', (event) => {
+	if (isDirty() && !window.confirm('退出登录将丢弃未保存的修改，确定退出吗？')) {
+		event.stopImmediatePropagation();
+		return;
+	}
+	loadVersion++;
+	if (editorForm && !editorForm.hidden) {
+		clearDraft();
+		resetEditor();
+		editorForm.inert = true;
+	}
+});
 
 const setAuthed = (authed: boolean) => {
 	if (loginForm) loginForm.hidden = authed;
@@ -39,6 +95,7 @@ const insertAtCursor = (text: string) => {
 	const suffix = after && !after.startsWith('\n') ? '\n\n' : '';
 	const insert = `${prefix}${text}${suffix}`;
 	bodyInput.value = `${before}${insert}${after}`;
+	scheduleDraft();
 	bodyInput.focus();
 	bodyInput.setSelectionRange(start + insert.length, start + insert.length);
 };
@@ -59,7 +116,22 @@ const setEditing = (slug = '') => {
 
 const showEditor = () => {
 	if (postManager) postManager.hidden = true;
-	if (editorForm) editorForm.hidden = false;
+	if (!editorForm) return;
+	editorForm.hidden = false;
+	editorForm.inert = false;
+	baseline = snapshot();
+	try {
+		const raw = sessionStorage.getItem(draftKey());
+		if (!raw || raw === baseline) return;
+		const draft = JSON.parse(raw);
+		if (!window.confirm('本标签页有未保存的草稿。确定恢复？取消将丢弃这份草稿。')) return clearDraft();
+		for (const name of ['title', 'slug', 'category', 'date', 'description', 'readTime', 'body']) {
+			const field = editorForm.elements.namedItem(name);
+			if (field && 'value' in field && typeof draft[name] === 'string') field.value = draft[name];
+		}
+	} catch {
+		if (editorStatus) editorStatus.textContent = '无法读取草稿，请在离开前保存。';
+	}
 };
 
 const showPostManager = () => {
@@ -69,7 +141,7 @@ const showPostManager = () => {
 
 const resetEditor = () => {
 	editorForm?.reset();
-	if (dateInput) dateInput.value = new Date().toISOString().slice(0, 10);
+	if (dateInput) dateInput.value = blogDate();
 	setEditing('');
 };
 
@@ -92,7 +164,7 @@ const fillEditor = (post: {
 	(editorForm.elements.namedItem('title') as HTMLInputElement).value = post.title ?? '';
 	(editorForm.elements.namedItem('slug') as HTMLInputElement).value = post.slug ?? '';
 	(editorForm.elements.namedItem('category') as HTMLSelectElement).value = post.category ?? '日常';
-	(editorForm.elements.namedItem('date') as HTMLInputElement).value = post.date ?? new Date().toISOString().slice(0, 10);
+	(editorForm.elements.namedItem('date') as HTMLInputElement).value = post.date ?? blogDate();
 	(editorForm.elements.namedItem('readTime') as HTMLInputElement).value = post.readTime ?? '3 分钟';
 	(editorForm.elements.namedItem('description') as HTMLInputElement).value = post.description ?? '';
 	(editorForm.elements.namedItem('body') as HTMLTextAreaElement).value = post.body ?? '';
@@ -137,7 +209,9 @@ const renderPosts = (posts: Array<{
 			if (!post || !editorStatus) return;
 			editorStatus.textContent = '正在载入文章…';
 			try {
+				const version = ++loadVersion;
 				const data = await api(`/admin-api/posts/${encodeURIComponent(post.slug)}`);
+				if (version !== loadVersion) return;
 				fillEditor(data.post);
 				editorStatus.textContent = `正在编辑：${data.post.title}`;
 			} catch (error) {
@@ -206,6 +280,7 @@ initializeAdminSession({
 
 refreshPostsButton?.addEventListener('click', loadPosts);
 newPostButton?.addEventListener('click', () => {
+	loadVersion++;
 	resetEditor();
 	editorStatus && (editorStatus.textContent = '正在新建文章。');
 	if (managerStatus) managerStatus.textContent = '';
@@ -213,33 +288,42 @@ newPostButton?.addEventListener('click', () => {
 	editorForm?.scrollIntoView({ block: 'start', behavior: 'smooth' });
 });
 cancelEditButton?.addEventListener('click', () => {
+	if (busy || (isDirty() && !window.confirm('丢弃未保存的修改并返回文章管理？'))) return;
+	clearDraft();
 	resetEditor();
 	editorStatus && (editorStatus.textContent = '');
 	showPostManager();
 });
 deletePostButton?.addEventListener('click', async () => {
-	if (!editorForm || !editorStatus) return;
+	if (busy || !editorForm || !editorStatus) return;
 	const originalSlug = (editorForm.elements.namedItem('originalSlug') as HTMLInputElement | null)?.value;
 	if (!originalSlug) return;
 	const confirmed = window.confirm(`确定删除文章 ${originalSlug} 吗？删除后会移动到 server/trash/posts。`);
 	if (!confirmed) return;
+	setBusy(true);
+	editorForm.inert = true;
 	editorStatus.textContent = '正在删除并重新构建…';
 	try {
 		const result = await api(`/admin-api/posts/${encodeURIComponent(originalSlug)}`, {
 			method: 'DELETE',
 		});
+		clearDraft();
 		resetEditor();
-		await loadPosts();
 		showPostManager();
+		await loadPosts();
 		if (managerStatus) managerStatus.textContent = `文章已删除。${gitSyncMessage(result.gitSync)}`;
 	} catch (error) {
 		editorStatus.textContent = error instanceof Error ? error.message : '删除失败';
+	} finally {
+		editorForm.inert = false;
+		setBusy(false);
 	}
 });
 
 imageInput?.addEventListener('change', async () => {
 	const file = imageInput.files?.[0];
-	if (!file || !bodyInput) return;
+	if (busy || !file || !bodyInput) return;
+	setBusy(true);
 	if (uploadStatus) uploadStatus.textContent = '正在优化图片…';
 
 	try {
@@ -257,31 +341,50 @@ imageInput?.addEventListener('change', async () => {
 		if (uploadStatus) uploadStatus.textContent = error instanceof Error ? error.message : '上传失败';
 	} finally {
 		imageInput.value = '';
+		setBusy(false);
 	}
 });
 
 refreshMediaButton?.addEventListener('click', loadMedia);
 editorForm?.addEventListener('submit', async (event) => {
 	event.preventDefault();
+	if (busy) return;
+	setBusy(true);
+	saveDraft();
 	if (editorStatus) editorStatus.textContent = '正在发布并重新构建…';
-	const form = new FormData(editorForm);
-	const originalSlug = String(form.get('originalSlug') || '');
+	const submitted = snapshot();
+	const form = JSON.parse(submitted);
+	const originalSlug = String(form.originalSlug || '');
 	const method = originalSlug ? 'PUT' : 'POST';
 	const path = originalSlug ? `/admin-api/posts/${encodeURIComponent(originalSlug)}` : '/admin-api/posts';
 
 	try {
 		const result = await api(path, {
 			method,
-			body: JSON.stringify(Object.fromEntries(form.entries())),
+			body: submitted,
 		});
+		if (!result.slug) throw new Error('未收到保存确认，请先核对文章列表。');
+		clearDraft();
+		if (snapshot() !== submitted) {
+			const slug = editorForm.elements.namedItem('slug') as HTMLInputElement;
+			if (slug.value === form.slug) slug.value = result.slug;
+			setEditing(result.slug);
+			baseline = JSON.stringify({ ...form, originalSlug: result.slug, slug: result.slug });
+			saveDraft();
+			if (editorStatus) editorStatus.textContent = `已保存提交时的版本，后续修改请再次保存。${gitSyncMessage(result.gitSync)}`;
+			void loadPosts();
+			return;
+		}
 		resetEditor();
-		await loadPosts();
 		showPostManager();
+		await loadPosts();
 		if (managerStatus) {
 			const url = `/posts/${encodeURIComponent(result.slug)}`;
 			managerStatus.innerHTML = `${originalSlug ? '修改成功' : '发布成功'}：<a href="${url}" target="_blank" rel="noreferrer">${escapeHtml(url)}</a>。${gitSyncMessage(result.gitSync)}`;
 		}
 	} catch (error) {
 		if (editorStatus) editorStatus.textContent = error instanceof Error ? error.message : '发布失败';
+	} finally {
+		setBusy(false);
 	}
 });

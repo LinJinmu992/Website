@@ -9,6 +9,7 @@ import { ContentGit, getContentGitConfig } from './content-git.mjs';
 import { MediaStore } from './media-store.mjs';
 
 import { createPublisher } from './publisher.mjs';
+import { blogDate } from '../src/scripts/blog-date.mjs';
 
 const scryptAsync = promisify(scrypt);
 
@@ -166,7 +167,7 @@ export const createAdminServer = async ({ root = process.cwd(), env = process.en
 			.replace(/[^a-z0-9]+/g, '-')
 			.replace(/^-+|-+$/g, '');
 
-		return slug || `post-${new Date().toISOString().slice(0, 10)}-${Date.now().toString(36)}`;
+		return slug || `post-${blogDate()}-${Date.now().toString(36)}`;
 	};
 
 	const yamlValue = (value) => JSON.stringify(String(value ?? '').trim());
@@ -499,7 +500,7 @@ ${String(body ?? '').trim()}
 				const body = await readJson(req, 2 * 1024 * 1024);
 				const nextSlug = slugify(body.slug || body.title || currentSlug);
 				const category = body.category === '笔记' ? '笔记' : '日常';
-				const date = body.date || new Date().toISOString().slice(0, 10);
+				const date = body.date || blogDate();
 
 				if (!body.title || !body.description || !body.body) {
 					json(res, 400, { ok: false, error: '标题、描述和正文不能为空' });
@@ -603,7 +604,7 @@ ${String(body ?? '').trim()}
 				if (!requireAuth(req, res)) return;
 				const body = await readJson(req, 2 * 1024 * 1024);
 				const category = body.category === '笔记' ? '笔记' : '日常';
-				const date = body.date || new Date().toISOString().slice(0, 10);
+				const date = body.date || blogDate();
 				const slug = slugify(body.slug || body.title);
 
 				if (!body.title || !body.description || !body.body) {
@@ -670,10 +671,13 @@ ${String(body ?? '').trim()}
 
 				const hash = sha256(buffer);
 				const collection = normalizeMediaCollection(body.collection);
-				const optimized = await optimizeUploadedImage(buffer, { collection });
+				// Wait for any pending photo build to commit or roll back before reusing its row.
+				const findExisting = () => mediaStore.findReusable(hash, collection, IMAGE_PIPELINE_VERSION);
+				const cached = await withMutationLock(findExisting);
+				const optimized = cached ? null : await optimizeUploadedImage(buffer, { collection });
 
-				const result = await withMutationLock(async () => {
-					const existing = mediaStore.findReusable(hash, collection, IMAGE_PIPELINE_VERSION);
+				const result = cached ? { reused: true, item: cached, buildOutput: '' } : await withMutationLock(async () => {
+					const existing = findExisting();
 					if (existing) return { reused: true, item: existing, buildOutput: '' };
 
 					const fullKey = createR2Key({ filename: body.filename, hash, collection });

@@ -4,19 +4,26 @@ import { once } from 'node:events';
 import * as fs from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve, sep } from 'node:path';
-import { scryptSync } from 'node:crypto';
+import { createHash, scryptSync } from 'node:crypto';
 import { createAdminServer } from '../admin-app.mjs';
 import { createPublisher } from '../publisher.mjs';
 
+import { IMAGE_PIPELINE_VERSION } from '../image-pipeline.mjs';
+import { blogDate } from '../../src/scripts/blog-date.mjs';
+
 const post = { title: 'Test title', slug: 'first', date: '2026-09-09', description: 'Test description', body: '# Test body' };
 
-const fixture = async (t, { authenticated = true } = {}) => {
+const fixture = async (t, { authenticated = true, media = [] } = {}) => {
 	const root = await fs.mkdtemp(join(tmpdir(), 'blog-admin-api-'));
 	const postsDir = join(root, 'src/content/posts');
 	const distDir = join(root, 'dist');
 	await fs.mkdir(postsDir, { recursive: true });
 	await fs.mkdir(distDir);
 	await fs.writeFile(join(distDir, 'index.html'), 'original deployment');
+	if (media.length) {
+		await fs.mkdir(join(root, 'server/data'), { recursive: true });
+		await fs.writeFile(join(root, 'server/data/media-library.json'), JSON.stringify(media));
+	}
 	const mode = { failBuild: false, failPublish: false, failRecovery: false };
 	const publish = createPublisher({
 		root, distDir, platform: 'linux',
@@ -122,4 +129,29 @@ test('concurrent creates for the same slug cannot overwrite each other', async (
 	const { request } = await fixture(t);
 	const results = await Promise.all([request('/posts', 'POST', post), request('/posts', 'POST', { ...post, body: 'second request' })]);
 	assert.deepEqual(results.map((result) => result.status).sort(), [201, 409]);
+});
+
+test('blog calendar changes at midnight in Hong Kong', () => {
+	assert.equal(blogDate(new Date('2026-12-31T15:59:59Z')), '2026-12-31');
+	assert.equal(blogDate(new Date('2026-12-31T16:00:00Z')), '2027-01-01');
+});
+
+test('matching media bypasses decoding only for the same collection and pipeline', async (t) => {
+	// A non-image sentinel makes an accidental call to Sharp observable.
+	const bytes = Buffer.from('decoder sentinel');
+	const item = {
+		id: 'cached', pipelineVersion: IMAGE_PIPELINE_VERSION, collection: 'photos', filename: 'test.jpg',
+		hash: createHash('sha256').update(bytes).digest('hex'), key: 'photos/test.jpg',
+		url: 'https://img.example/photos/test.jpg', createdAt: '2026-01-01T00:00:00Z',
+	};
+	const { request } = await fixture(t, { media: [item] });
+	const body = { filename: item.filename, collection: 'photos', data: bytes.toString('base64') };
+	const hit = await request('/upload', 'POST', body);
+	assert.equal(hit.status, 200);
+	assert.equal(hit.data.item.id, item.id);
+	assert.equal(hit.data.reused, true);
+	assert.equal(hit.data.built, false);
+	assert.equal((await request('/upload', 'POST', { ...body, collection: 'blog' })).status, 400);
+	const stale = await fixture(t, { media: [{ ...item, pipelineVersion: IMAGE_PIPELINE_VERSION - 1 }] });
+	assert.equal((await stale.request('/upload', 'POST', body)).status, 400);
 });

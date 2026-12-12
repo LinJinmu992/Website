@@ -20,6 +20,9 @@ const openFixture = async (t, { html, handle, width = 1200 }) => {
 	page.on('pageerror', (error) => errors.push(error.message));
 	await page.route('https://blog.test/**', async (route) => {
 		const path = new URL(route.request().url()).pathname;
+		if (path === '/scripts/blog-date.mjs') {
+			return route.fulfill({ contentType: 'text/javascript', body: await readFile(new URL('../src/scripts/blog-date.mjs', import.meta.url)) });
+		}
 		if (path.startsWith('/scripts/')) {
 			await route.fulfill({ contentType: 'text/javascript', body: await script(path.split('/').at(-1).replace('.js', '')) });
 		} else if (await handle?.(route, path)) {
@@ -128,4 +131,72 @@ test('mobile article clicks navigate normally without fetching hidden previews',
 	await page.locator('[data-preview-link=a]').click();
 	await page.waitForURL('https://blog.test/posts/a/');
 	assert.equal(requests, 1);
+});
+
+const openEditor = async (t, save) => {
+	const source = await readFile(new URL('../src/pages/admin.astro', import.meta.url), 'utf8');
+	const form = source.slice(source.indexOf('<section class="post-manager"'), source.indexOf('<script src='));
+	const fixture = await openFixture(t, {
+		html: `<form data-login></form>${form}<script type="module" src="/scripts/admin-posts.js"></script>`,
+		handle: async (route, path) => {
+			if (!path.startsWith('/admin-api/')) return false;
+			if (route.request().method() !== 'GET') return save(route, path);
+			await route.fulfill({ json: { authenticated: true, posts: [], items: [] } });
+			return true;
+		},
+	});
+	const { page } = fixture;
+	page.setDefaultTimeout(5000);
+	await page.clock.setFixedTime(new Date('2026-12-11T17:00:00Z'));
+	await page.click('[data-new-post]');
+	await page.fill('[name=title]', 'Example');
+	await page.fill('[name=description]', 'Description');
+	await page.fill('[name=body]', 'Before');
+	return fixture;
+};
+
+test('editor preserves changes during publishing and saves again using the assigned slug', async (t) => {
+	const requests = [];
+	const gate = Promise.withResolvers();
+	t.after(() => gate.resolve());
+	const { page, errors } = await openEditor(t, async (route, path) => {
+		const request = route.request();
+		requests.push([request.method(), path, request.postDataJSON().body]);
+		await gate.promise;
+		await route.fulfill({ json: { ok: true, slug: 'assigned' } });
+		return true;
+	});
+	assert.equal(await page.inputValue('[name=date]'), '2026-12-12');
+	await page.click('[data-submit-post]');
+	assert.equal(await page.isDisabled('[data-submit-post]'), true);
+	await page.evaluate(() => document.querySelector('[data-editor]').requestSubmit());
+	await page.fill('[name=body]', 'After');
+	gate.resolve();
+	await page.waitForSelector('[data-submit-post]:enabled');
+	assert.equal(await page.inputValue('[name=body]'), 'After');
+	assert.equal(await page.inputValue('[name=slug]'), 'assigned');
+	await page.click('[data-submit-post]');
+	await page.waitForSelector('[data-post-manager]:visible');
+	assert.deepEqual(requests, [['POST', '/admin-api/posts', 'Before'], ['PUT', '/admin-api/posts/assigned', 'After']]);
+	assert.equal(await page.evaluate(() => sessionStorage.length), 0);
+	assert.deepEqual(errors, []);
+});
+
+test('failed saves survive cancellation and reload in the same tab', async (t) => {
+	const { page, errors } = await openEditor(t, async (route) => {
+		await route.fulfill({ status: 500, json: { error: 'Build failed' } });
+		return true;
+	});
+	await page.click('[data-submit-post]');
+	await page.getByText('Build failed').waitFor();
+	page.once('dialog', (dialog) => dialog.dismiss());
+	await page.click('[data-cancel-edit]');
+	assert.equal(await page.isVisible('[data-editor]'), true);
+	page.on('dialog', (dialog) => dialog.accept());
+	await page.reload();
+	await page.click('[data-new-post]');
+	assert.equal(await page.inputValue('[name=body]'), 'Before');
+	await page.click('[data-cancel-edit]');
+	assert.equal(await page.evaluate(() => sessionStorage.length), 0);
+	assert.deepEqual(errors, []);
 });
