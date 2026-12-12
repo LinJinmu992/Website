@@ -107,11 +107,33 @@ const nav = [
 
 			<footer>
 				<p>© {new Date().getFullYear()} 林衿慕</p>
-				{Astro.site && <a href="/rss.xml">RSS</a>}
+				{Astro.site && <a href={new URL('/rss.xml', Astro.site)} data-copy-rss title="复制 RSS 订阅地址" aria-label="复制 RSS 订阅地址" aria-live="polite">RSS</a>}
 				<p class="footer-note">慢一点，也没关系。</p>
 			</footer>
 		</div>
 		<script>
+			const rss = document.querySelector<HTMLAnchorElement>('[data-copy-rss]');
+			let resetRss: number;
+			rss?.addEventListener('click', async (event) => {
+				if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+				event.preventDefault();
+				window.clearTimeout(resetRss);
+				try {
+					await navigator.clipboard.writeText(rss.href);
+					rss.textContent = '已复制';
+					rss.setAttribute('aria-label', 'RSS 订阅地址已复制');
+				} catch {
+					rss.textContent = 'RSS';
+					rss.setAttribute('aria-label', '复制 RSS 订阅地址');
+					window.prompt('无法自动复制，请手动复制 RSS 订阅地址', rss.href);
+					return;
+				}
+				resetRss = window.setTimeout(() => {
+					rss.textContent = 'RSS';
+					rss.setAttribute('aria-label', '复制 RSS 订阅地址');
+				}, 2000);
+			});
+
 			const button = document.querySelector<HTMLButtonElement>('.theme-toggle');
 			const meteorSky = document.querySelector<HTMLElement>('.meteor-sky');
 			let meteorWakeTimer = 0;

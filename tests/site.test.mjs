@@ -33,6 +33,26 @@ test('built pages expose valid feeds, search, preview and a single mobile batch 
 		await route.fulfill({ path: file });
 	});
 	await page.goto(origin + '/articles/');
+	const feed = new URL('/rss.xml', process.env.BLOG_SITE_URL || 'https://blog.linjinmu.com').href;
+	const rss = page.locator('[data-copy-rss]');
+	assert.equal(await rss.getAttribute('href'), feed);
+	await page.evaluate(() => {
+		Object.defineProperty(navigator, 'clipboard', { value: {
+			writeText: async (text) => { window.copiedFeed = text; },
+		} });
+	});
+	await rss.click();
+	assert.equal(await page.evaluate(() => window.copiedFeed), feed);
+	assert.equal(await rss.textContent(), '已复制');
+	assert.equal(page.url(), origin + '/articles/');
+	await page.evaluate(() => { navigator.clipboard.writeText = async () => { throw new Error('Denied'); }; });
+	const prompt = page.waitForEvent('dialog').then(async (dialog) => {
+		const value = dialog.defaultValue();
+		await dialog.dismiss();
+		return value;
+	});
+	await rss.click();
+	assert.equal(await prompt, feed);
 	const xml = await Promise.all(['rss.xml', 'sitemap.xml'].map((name) => readFile(resolve(dist, name), 'utf8')));
 	assert.ok(await page.evaluate((docs) => docs.every((source) => !new DOMParser().parseFromString(source, 'application/xml').querySelector('parsererror')), xml));
 	assert.doesNotMatch(xml[1], /\/admin/);
