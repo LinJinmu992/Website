@@ -7,6 +7,62 @@ import { chromium } from 'playwright';
 const dist = resolve(process.env.BLOG_DIST_DIR || 'dist');
 const origin = 'https://blog.test';
 
+test('article images, fetched previews and photos use the same lightbox', async (t) => {
+	const browser = await chromium.launch({ channel: process.env.PLAYWRIGHT_CHANNEL || undefined });
+	t.after(() => browser.close());
+	const page = await browser.newPage({ reducedMotion: 'reduce' });
+	page.setDefaultTimeout(6000);
+	const article = `<article class="post"><div class="prose">
+		<a href="large.svg" target="_blank"><img src="large.svg" alt="Lake"></a>
+		<picture><img src="/sky.svg" alt="Sky"></picture>
+		<a href="/articles/"><img src="/link.svg" alt="Link"></a>
+	</div></article>`;
+	const home = (await readFile(resolve(dist, 'index.html'), 'utf8'))
+		.replace(/<div class="post-list"[^>]*>/, '$&<article data-post="sample"><a href="/posts/sample/" data-preview-link="sample">Sample</a></article>')
+		.replace(/<aside class="article-preview"[^>]*>/, '$&<article class="preview-content" data-preview="sample" hidden><div class="preview-prose"></div></article>');
+	const photos = (await readFile(resolve(dist, 'photos/index.html'), 'utf8'))
+		.replace(/<body[^>]*>/, '$&<figure class="photo-card"><a data-photo-open data-photo-name="Sea" href="/full.svg"><img src="/thumb.svg" alt="Sea"></a></figure>');
+	await page.route('**/*', (route) => {
+		const url = new URL(route.request().url());
+		if (url.origin !== origin) return route.abort();
+		const path = url.pathname;
+		if (path === '/detail/') return route.fulfill({ contentType: 'text/html', body: home.replace(/<body[^>]*>/, '$&' + article) });
+		if (path === '/posts/sample/') return route.fulfill({ contentType: 'text/html', body: article });
+		if (path === '/photos/' || path === '/') return route.fulfill({ contentType: 'text/html', body: path === '/' ? home : photos });
+		if (path.endsWith('.svg')) return route.fulfill({ contentType: 'image/svg+xml', body: '<svg xmlns="http://www.w3.org/2000/svg" width="2000" height="1200"/>' });
+		return route.fulfill({ path: resolve(dist, '.' + path) });
+	});
+	const dialog = page.locator('dialog[data-photo-lightbox]');
+	const checkImage = async (selector, name, path) => {
+		const image = page.locator(selector);
+		await image.scrollIntoViewIfNeeded();
+		const before = await page.evaluate(() => [location.href, scrollY]);
+		await image.click();
+		await dialog.waitFor();
+		const full = dialog.locator('img');
+		await full.evaluate((img) => img.decode());
+		assert.equal(await full.evaluate((img) => img.src), origin + path);
+		assert.equal(await dialog.locator('p').textContent(), name);
+		const box = await full.boundingBox();
+		assert.ok(box.x >= 0 && box.y >= 0 && box.x + box.width <= page.viewportSize().width && box.y + box.height <= page.viewportSize().height);
+		if (name === 'Lake') await page.keyboard.press('Escape');
+		else if (name === 'Sky') await page.mouse.click(3, 3);
+		else await dialog.locator('button').click();
+		await dialog.waitFor({ state: 'hidden' });
+		assert.deepEqual(await page.evaluate(() => [location.href, scrollY]), before);
+	};
+	await page.goto(origin);
+	await page.click('[data-preview-link="sample"]');
+	await checkImage('.preview-prose img[alt="Lake"]', 'Lake', '/posts/sample/large.svg');
+	await page.setViewportSize({ width: 375, height: 812 });
+	await page.goto(origin + '/detail/');
+	await checkImage('.prose img[alt="Lake"]', 'Lake', '/detail/large.svg');
+	await checkImage('.prose img[alt="Sky"]', 'Sky', '/sky.svg');
+	assert.equal(await page.locator('.prose a[href="/articles/"]').getAttribute('aria-haspopup'), null);
+	await page.goto(origin + '/photos/');
+	await checkImage('img[src="/thumb.svg"]', 'Sea', '/full.svg');
+});
+
 test('theme follows local 07:00 and 19:00 boundaries and expires manual overrides', async (t) => {
 	const browser = await chromium.launch({ channel: process.env.PLAYWRIGHT_CHANNEL || undefined });
 	t.after(() => browser.close());

@@ -1,0 +1,13 @@
+---
+import '../styles/lightbox.css';
+---
+
+<dialog class="photo-lightbox" data-photo-lightbox aria-label="照片预览">
+	<button class="lightbox-close" type="button" data-lightbox-close aria-label="关闭照片预览">×</button>
+	<div class="lightbox-content">
+		<img data-lightbox-image alt="" />
+		<p data-lightbox-caption></p>
+	</div>
+</dialog>
+
+<script src="../scripts/lightbox.ts"></script>
