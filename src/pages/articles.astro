@@ -38,9 +38,10 @@ const articlePosts = posts;
 
 		<input type="search" placeholder="搜索标题或摘要" aria-label="搜索标题或摘要" data-search />
 		<p role="status" data-count></p>
-		<div class="article-grid is-entering" aria-live="polite">
+		<div class="article-grid" aria-live="polite">
 			{articlePosts.map((post, index) => (
 				<article
+					class="card-enter"
 					data-category={post.category}
 					data-slug={post.slug}
 					style={`--card-delay: ${0.36 + Math.min(index, 9) * 0.06}s`}
@@ -62,11 +63,20 @@ const articlePosts = posts;
 	<script>
 		const buttons = document.querySelectorAll<HTMLButtonElement>('[data-filter]');
 		const cards = document.querySelectorAll<HTMLElement>('[data-category]');
-		const grid = document.querySelector<HTMLElement>('.article-grid');
 		const articleLinks = document.querySelectorAll<HTMLAnchorElement>('[data-article-link]');
 		const stateKey = 'linjinmu:articles-return';
 
-		window.setTimeout(() => grid?.classList.remove('is-entering'), 1550);
+		const motion = window.matchMedia('(prefers-reduced-motion: no-preference)');
+		const observer = motion.matches && 'IntersectionObserver' in window ? new IntersectionObserver((entries) => {
+			let order = 0;
+			for (const entry of entries) {
+				if (!entry.isIntersecting || !entry.target.classList.contains('card-pending')) continue;
+				const card = entry.target as HTMLElement;
+				observer?.unobserve(card);
+				card.style.setProperty('--card-delay', `${order++ * 60}ms`);
+				card.classList.replace('card-pending', 'card-enter');
+			}
+		}) : null;
 
 		const waitForStableScroll = (callback: () => void) => {
 			window.requestAnimationFrame(() => {
@@ -79,8 +89,30 @@ const articlePosts = posts;
 			return rect.bottom > 0 && rect.top < window.innerHeight;
 		};
 
+		const prepareCards = (filtering: boolean) => {
+			if (!motion.matches) return;
+			const returning = document.documentElement.dataset.articlesReturning;
+			const selected = Array.from(cards).filter((card) => !filtering || !card.hidden);
+			const visible = new Set(selected.filter((card) => !returning && !card.hidden && isInViewport(card)));
+			for (const card of selected) {
+				if (observer && !visible.has(card)) {
+					card.classList.remove('card-enter', 'filter-enter');
+					card.classList.add('card-pending');
+					observer.observe(card);
+				} else if (filtering) {
+					observer?.unobserve(card);
+					card.classList.remove('card-pending', 'card-enter', 'filter-enter');
+				}
+			}
+			if (filtering) {
+				// Restart the filter animation with one layout read for the whole batch.
+				void document.body.offsetWidth;
+				for (const card of visible) card.classList.add('filter-enter');
+			}
+		};
+
 		const playReturnAnimation = () => {
-			if (!window.matchMedia('(prefers-reduced-motion: no-preference)').matches) {
+			if (!motion.matches) {
 				document.documentElement.removeAttribute('data-articles-returning');
 				document.documentElement.removeAttribute('data-article-filter');
 				return;
@@ -90,6 +122,8 @@ const articlePosts = posts;
 			const delayStep = 0.065;
 
 			visibleCards.forEach((card, index) => {
+				observer?.unobserve(card);
+				card.classList.remove('card-pending', 'card-enter');
 				card.style.setProperty('--return-delay', `${index * delayStep}s`);
 				card.classList.remove('return-enter');
 				void card.offsetWidth;
@@ -118,7 +152,6 @@ const articlePosts = posts;
 			activeFilter = filter;
 			let matches = 0;
 			const query = search.value.trim().toLowerCase();
-			grid?.classList.remove('is-entering');
 
 			buttons.forEach((item) => {
 				item.setAttribute('aria-pressed', String(item.dataset.filter === filter));
@@ -128,25 +161,15 @@ const articlePosts = posts;
 				const match = (filter === '全部' || card.dataset.category === filter) && (card.textContent ?? '').toLowerCase().includes(query);
 				const visible = match && ++matches <= limit;
 				card.hidden = !visible;
-				if (visible) {
-					card.classList.remove('filter-enter');
-					if (animate) {
-						void card.offsetWidth;
-						card.classList.add('filter-enter');
-						card.addEventListener(
-							'animationend',
-							() => card.classList.remove('filter-enter'),
-							{ once: true },
-						);
-					}
-				}
 			});
 			more.hidden = matches <= limit;
 			count.textContent = matches ? `共 ${matches} 篇` : '没有匹配的文章';
+			if (animate) prepareCards(true);
 		};
 		search.addEventListener('input', () => { limit = 12; applyFilter(activeFilter, false); });
 		more.addEventListener('click', () => { limit += 12; applyFilter(activeFilter, false); });
 		applyFilter('全部', false);
+		prepareCards(false);
 
 		buttons.forEach((button) => {
 			button.addEventListener('click', () => {
@@ -320,20 +343,20 @@ const articlePosts = posts;
 		text-underline-offset: 5px;
 	}
 	.archive-link:hover { color: var(--accent); text-decoration: underline; }
-	.filter-enter { animation: filter-enter .36s cubic-bezier(.22, .72, .24, 1) both; }
 	@keyframes filter-enter {
 		from { opacity: 0; transform: translateY(7px); }
 		to { opacity: 1; transform: translateY(0); }
 	}
 	@media (prefers-reduced-motion: no-preference) {
-		.article-grid.is-entering article {
+		.article-grid article.card-pending:not(:focus-within) { opacity: 0; }
+		.article-grid article.card-enter {
 			animation: card-enter .62s cubic-bezier(.22, .72, .24, 1) var(--card-delay) backwards;
 		}
 		@keyframes card-enter {
 			from { opacity: 0; transform: translateY(10px); }
 			to { opacity: 1; transform: translateY(0); }
 		}
-		.article-grid article.filter-enter { animation: filter-enter .36s cubic-bezier(.22, .72, .24, 1) both; }
+		.article-grid article.filter-enter { animation: filter-enter .36s cubic-bezier(.22, .72, .24, 1) backwards; }
 		.article-grid article.return-enter {
 			animation: article-return .52s cubic-bezier(.22, .72, .24, 1) var(--return-delay, 0s) both;
 		}

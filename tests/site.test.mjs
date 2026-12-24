@@ -7,6 +7,47 @@ import { chromium } from 'playwright';
 const dist = resolve(process.env.BLOG_DIST_DIR || 'dist');
 const origin = 'https://blog.test';
 
+test('article cards stagger above the fold and fade in when scrolled into view', async (t) => {
+	const browser = await chromium.launch({ channel: process.env.PLAYWRIGHT_CHANNEL || undefined });
+	t.after(() => browser.close());
+	const page = await browser.newPage({ reducedMotion: 'no-preference' });
+	page.setDefaultTimeout(5000);
+	// The public repository has no private posts. Keep the built grid's Astro scope.
+	const html = (await readFile(resolve(dist, 'articles/index.html'), 'utf8'))
+		.replace(/(<div class="article-grid"[^>]*>)/, (grid) => {
+			const scope = grid.match(/data-astro-cid-[\w-]+/)?.[0] ?? '';
+			return grid + Array.from({ length: 14 }, (_, i) =>
+				`<article ${scope} class="card-enter" data-category="笔记" style="--card-delay:${360 + i * 60}ms">Sample ${i}</article>`).join('');
+		});
+	await page.route('**/*', (route) => {
+		const url = new URL(route.request().url());
+		if (url.origin !== origin) return route.abort();
+		if (url.pathname === '/articles/') return route.fulfill({ contentType: 'text/html', body: html });
+		return route.fulfill({ path: resolve(dist, '.' + url.pathname) });
+	});
+	const cards = page.locator('.article-grid article');
+	for (const width of [1280, 390]) {
+		await page.setViewportSize({ width, height: 820 });
+		await page.goto(origin + '/articles/');
+		await page.waitForFunction(() => document.querySelector('[data-count]').textContent);
+		assert.equal(await cards.first().evaluate((el) => getComputedStyle(el).animationName.includes('card-enter')), true);
+		assert.equal(await cards.nth(9).evaluate((el) => getComputedStyle(el).opacity), '0');
+		await cards.nth(9).scrollIntoViewIfNeeded();
+		await page.waitForFunction(() => document.querySelectorAll('.article-grid article')[9].getAnimations().length > 0);
+		await cards.nth(9).evaluate((el) => Promise.all(el.getAnimations().map((animation) => animation.finished)));
+		assert.equal(await cards.nth(9).evaluate((el) => getComputedStyle(el).opacity), '1');
+		await page.click('[data-more]');
+		await cards.nth(13).scrollIntoViewIfNeeded();
+		await page.waitForFunction(() => getComputedStyle(document.querySelectorAll('.article-grid article')[13]).opacity === '1');
+		await page.click('[data-filter="日常"]');
+		assert.equal(await cards.first().isVisible(), false);
+	}
+	await page.emulateMedia({ reducedMotion: 'reduce' });
+	await page.goto(origin + '/articles/');
+	assert.equal(await cards.first().evaluate((el) => getComputedStyle(el).animationName), 'none');
+	assert.equal(await cards.nth(9).evaluate((el) => getComputedStyle(el).opacity), '1');
+});
+
 test('article images, fetched previews and photos use the same lightbox', async (t) => {
 	const browser = await chromium.launch({ channel: process.env.PLAYWRIGHT_CHANNEL || undefined });
 	t.after(() => browser.close());
