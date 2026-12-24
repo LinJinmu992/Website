@@ -11,6 +11,9 @@ services:
     env_file:
       - path: ../secrets/.env
         format: raw
+      - path: ../secrets/access.env
+        required: false
+        format: raw
     environment:
       NODE_ENV: production
       ASTRO_TELEMETRY_DISABLED: "1"

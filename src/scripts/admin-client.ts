@@ -1,5 +1,6 @@
 export interface AdminSession {
 	authenticated: boolean;
+	mode?: string;
 	authDisabled?: boolean;
 }
 
@@ -17,7 +18,8 @@ export const adminApi = async (path: string, options: RequestInit = {}) => {
 		headers: { 'content-type': 'application/json', ...(options.headers ?? {}) },
 		...options,
 	});
-	const data = await response.json().catch(() => ({}));
+	const data = await response.json().catch(() => null);
+	if (!data) throw new Error('未收到后台响应，请刷新页面重新验证。');
 	if (!response.ok) throw new Error(data.error || '请求失败');
 	return data;
 };
@@ -107,14 +109,24 @@ export const initializeAdminSession = ({
 	setAuthenticated,
 	onAuthenticated,
 }: AdminSessionOptions) => {
+	let accessOnly = !loginForm;
 	adminApi('/admin-api/me')
 		.then(async (session: AdminSession) => {
+			accessOnly = session.mode === 'cloudflare' || accessOnly;
+			if (accessOnly && loginStatus) loginStatus.hidden = session.authenticated;
+			if (accessOnly && logoutButton) {
+				logoutButton.textContent = '退出 Access';
+				logoutButton.title = '退出 Cloudflare Access 会话';
+			}
 			setAuthenticated(Boolean(session.authenticated));
 			if (session.authenticated) await onAuthenticated(session);
 		})
 		.catch(() => {
 			setAuthenticated(false);
-			if (loginStatus) loginStatus.textContent = 'Admin API 还没有启动。';
+			if (loginStatus) {
+				loginStatus.hidden = false;
+				loginStatus.textContent = accessOnly ? 'Access 验证失败，请刷新页面重新验证。' : 'Admin API 还没有启动。';
+			}
 		});
 
 	loginForm?.addEventListener('submit', async (event) => {
@@ -140,6 +152,10 @@ export const initializeAdminSession = ({
 	});
 
 	logoutButton?.addEventListener('click', async () => {
+		if (accessOnly) {
+			window.location.assign('/cdn-cgi/access/logout');
+			return;
+		}
 		await adminApi('/admin-api/logout', { method: 'POST', body: '{}' }).catch(() => null);
 		setAuthenticated(false);
 	});

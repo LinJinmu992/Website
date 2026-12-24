@@ -5,6 +5,7 @@ import * as fs from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve, sep } from 'node:path';
 import { createHash, scryptSync } from 'node:crypto';
+import { generateKeyPair, SignJWT } from 'jose';
 import { createAdminServer } from '../admin-app.mjs';
 import { createPublisher } from '../publisher.mjs';
 
@@ -13,7 +14,7 @@ import { blogDate } from '../../src/scripts/blog-date.mjs';
 
 const post = { title: 'Test title', slug: 'first', date: '2026-09-09', description: 'Test description', body: '# Test body' };
 
-const fixture = async (t, { authenticated = true, media = [] } = {}) => {
+const fixture = async (t, { authenticated = true, media = [], accessKeys, accessEnv = {} } = {}) => {
 	const root = await fs.mkdtemp(join(tmpdir(), 'blog-admin-api-'));
 	const postsDir = join(root, 'src/content/posts');
 	const distDir = join(root, 'dist');
@@ -43,7 +44,8 @@ const fixture = async (t, { authenticated = true, media = [] } = {}) => {
 	});
 	const salt = Buffer.from('fixture-salt');
 	const passwordHash = `scrypt$16384$8$1$${salt.toString('base64url')}$${scryptSync('fixture-password', salt, 64).toString('base64url')}`;
-	const server = await createAdminServer({ root, publish, env: {
+	const server = await createAdminServer({ root, publish, accessKeys, env: {
+		...accessEnv,
 		ADMIN_AUTH_DISABLED: String(authenticated), CONTENT_GIT_ENABLED: 'false',
 		ADMIN_USERNAME: 'fixture-admin', ADMIN_PASSWORD_HASH: passwordHash, SESSION_SECRET: 'fixture-session-secret',
 	} });
@@ -57,9 +59,9 @@ const fixture = async (t, { authenticated = true, media = [] } = {}) => {
 		assert.ok(resolve(root).startsWith(resolve(tmpdir()) + sep));
 		await fs.rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 	});
-	const request = async (path, method = 'GET', body, cookie) => {
+	const request = async (path, method = 'GET', body, cookie, headers = {}) => {
 		const response = await fetch(`http://127.0.0.1:${server.address().port}/admin-api${path}`, {
-			method, headers: { 'content-type': 'application/json', ...(cookie ? { cookie } : {}) },
+			method, headers: { ...headers, 'content-type': 'application/json', ...(cookie ? { cookie } : {}) },
 			body: body === undefined ? undefined : JSON.stringify(body),
 		});
 		return { status: response.status, cookie: response.headers.get('set-cookie'), data: await response.json() };
@@ -205,4 +207,34 @@ test('photo batches publish once, preserve pending work on failure and allow rec
 	const restored = (await get()).find((item) => item.id === 'a');
 	assert.equal(restored.photo.title, 'Example');
 	assert.equal(restored.photo.removed, false);
+});
+
+test('Access-only mode verifies signed user identity and ignores legacy password and cookie auth', async (t) => {
+	const { privateKey, publicKey } = await generateKeyPair('RS256');
+	const issuer = 'https://fixture.cloudflareaccess.com';
+	const audience = 'a'.repeat(64);
+	const email = 'editor@example.org';
+	const accessEnv = { ADMIN_AUTH_MODE: 'cloudflare', CF_ACCESS_ISSUER: issuer, CF_ACCESS_AUD: audience, CF_ACCESS_EMAIL: email };
+	const { request } = await fixture(t, { accessKeys: publicKey, accessEnv });
+	const token = (overrides = {}, key = privateKey) => new SignJWT({ type: 'app', email, iss: issuer,
+		aud: [audience], sub: 'fixture', exp: Math.floor(Date.now() / 1000) + 120, ...overrides })
+		.setProtectedHeader({ alg: 'RS256' }).sign(key);
+	const headers = { 'cf-access-jwt-assertion': await token() };
+	const legacy = await fixture(t, { authenticated: false });
+	const credentials = { username: 'fixture-admin', password: 'fixture-password' };
+	const { cookie } = await legacy.request('/login', 'POST', credentials);
+	assert.equal((await request('/posts', 'GET', undefined, cookie)).status, 401);
+	assert.equal((await request('/login', 'POST', credentials)).status, 401);
+	assert.equal((await request('/login', 'POST', credentials, null, headers)).status, 404);
+	for (const bad of [{ email: 'other@example.org' }, { aud: ['wrong'] }, { iss: 'wrong' }, { exp: 1 }, { type: 'meta' }]) {
+		assert.equal((await request('/me', 'GET', undefined, null, { 'cf-access-jwt-assertion': await token(bad) })).status, 401);
+	}
+	const wrong = await generateKeyPair('RS256');
+	assert.equal((await request('/me', 'GET', undefined, null, { 'cf-access-jwt-assertion': await token({}, wrong.privateKey) })).status, 401);
+	const me = await request('/me', 'GET', undefined, null, headers);
+	assert.equal(me.data.authenticated, true);
+	assert.equal(me.data.authDisabled, false);
+	assert.equal((await request('/posts', 'POST', post, null, { ...headers, origin: 'https://other.test' })).status, 403);
+	assert.equal((await request('/posts', 'POST', post, null, { ...headers, origin: 'https://blog.linjinmu.com' })).status, 201);
+	await assert.rejects(createAdminServer({ env: { ADMIN_AUTH_MODE: 'cloudflare' } }), /Access configuration/);
 });

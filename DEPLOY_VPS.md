@@ -187,7 +187,7 @@ BLOG_BACKUP_DIR=/app/server/backups
 
 要求：
 
-- `ADMIN_PASSWORD_HASH` 必须由 `npm run hash-password` 生成，不能使用明文密码。
+- 仅密码模式需要 `ADMIN_PASSWORD_HASH`，必须由 `npm run hash-password` 生成，不能使用明文密码。
 - `SESSION_SECRET` 至少使用 32 字节安全随机值。
 - Admin 密码、Session Secret 和 R2 密钥必须使用不同随机值。
 - `R2_PUBLIC_BASE_URL` 指向图片 Worker 域名，而不是 R2 公共开发 URL。
@@ -317,7 +317,7 @@ BLOG_DOMAIN/admin/*
 BLOG_DOMAIN/admin-api/*
 ```
 
-策略只允许管理员邮箱。博客自己的密码认证仍保持开启，形成双层保护。只保护页面而遗漏 `/admin-api/*` 属于无效保护。
+策略只允许管理员邮箱。博客使用 Access 单点登录，源站校验签名、签发者、应用 AUD、有效期和管理员邮箱。按 ADMIN.md 配置独立的 ../secrets/access.env，先验证 Access 再切换。只保护页面而遗漏 `/admin-api/*` 属于无效保护。
 
 图片 Worker 的允许来源必须包含：
 
@@ -457,7 +457,7 @@ git status --short
 - 应用容器使用非 root UID。
 - 容器启用 `no-new-privileges` 并移除不需要的 capabilities。
 - 内部 Nginx 根文件系统保持只读，临时目录使用 tmpfs。
-- Cloudflare Access 与博客密码认证同时启用。
+- Cloudflare Access 与源站签名校验同时启用，博客密码登录停用。
 - 不在命令输出、日志、截图、镜像层或 AI 对话中暴露 secret。
 
 ## 16. 给部署 AI 的启动提示词

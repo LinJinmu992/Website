@@ -40,6 +40,7 @@ const loadPreview = async (container: HTMLElement, url: string) => {
 			previewRequests.set(url, request);
 		}
 		prose.replaceChildren((await request).cloneNode(true));
+		prose.dispatchEvent(new Event('preview-loaded', { bubbles: true }));
 		container.dataset.previewLoaded = 'true';
 	} catch {
 		previewRequests.delete(url);
